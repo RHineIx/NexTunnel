@@ -74,6 +74,13 @@ object EngineManager {
             engineProcess = p
             Thread {
               try {
+                // Collapse repeated engine lines (e.g. hundreds of
+                // "network is unreachable" per second while mobile data
+                // is off): same normalized line within 5s is counted,
+                // then summarized once.
+                var lastKey = ""
+                var lastAt = 0L
+                var suppressed = 0
                 p.inputStream.bufferedReader().forEachLine { line ->
                     val level = when {
                         line.contains("ERROR", true) || line.contains("failed", true) -> "ERROR"
@@ -81,7 +88,24 @@ object EngineManager {
                         line.contains("DEBUG", true) -> "DEBUG"
                         else -> "INFO"
                     }
-                    TunnelState.log(level, line)
+                    val key = line.replace(Regex("\\[[0-9]+]"), "")
+                        .replace(Regex("^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} "), "")
+                    val now = System.currentTimeMillis()
+                    if (key == lastKey && now - lastAt < 5000) {
+                        suppressed++
+                        lastAt = now
+                    } else {
+                        if (suppressed > 0) {
+                            TunnelState.log("WARN", "… previous engine line repeated $suppressed more time(s)")
+                            suppressed = 0
+                        }
+                        lastKey = key
+                        lastAt = now
+                        TunnelState.log(level, line)
+                    }
+                }
+                if (suppressed > 0) {
+                    TunnelState.log("WARN", "… previous engine line repeated $suppressed more time(s)")
                 }
               } catch (e: Exception) {
                 // Stream closed because the process was destroyed: normal.
