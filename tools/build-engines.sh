@@ -46,6 +46,10 @@ echo "==> libhev-socks5-tunnel.so  (hev-socks5-tunnel, NDK)"
 (cd "$HEV_BUILD" && "${NDK:?set NDK=/path/to/android-ndk}/ndk-build" \
   APP_ABI=arm64-v8a -j"$(nproc)" >/dev/null)
 cp "$HEV_BUILD/libs/arm64-v8a/libhev-socks5-tunnel.so" "$OUT/"
+# libnexfile.so: .nex file key assembly (JNI, NDK clang).
+echo "==> libnexfile.so  (nexfile, NDK)"
+"$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
+  -shared -fPIC -O2 -s -o "$OUT/libnexfile.so" engine/nexfile/nexfile.c
 
 ls -lh "$OUT"
 echo "Engines built. Now: ./gradlew assembleDebug"

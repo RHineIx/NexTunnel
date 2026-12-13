@@ -180,6 +180,56 @@ fun EditConfigScreen(
         }
     }
 
+    var nexDialog by remember { mutableStateOf(false) }
+    var nexLocked by remember { mutableStateOf(true) }
+    var nexExpiryDays by remember { mutableStateOf(0) } // 0 = never
+    val exportNexLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        if (uri != null) {
+            val expiresAt = if (nexExpiryDays > 0)
+                System.currentTimeMillis() + nexExpiryDays * 86_400_000L else 0L
+            val bytes = app.nextunnel.engine.NexFile.export(build(), nexLocked, expiresAt)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            }
+        }
+    }
+    if (nexDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { nexDialog = false },
+            containerColor = NexColors.Surface,
+            title = { Text("Export .nex file", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column {
+                    ToggleRow("Lock config (hide details)", nexLocked) { nexLocked = it }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Expiry", fontSize = 13.sp, color = NexColors.TextSecondary)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Never", 1 to "1 day", 7 to "7 days", 30 to "30 days")
+                            .forEach { (days, label) ->
+                                Chip(label, nexExpiryDays == days, Modifier.weight(1f)) {
+                                    nexExpiryDays = days
+                                }
+                            }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    nexDialog = false
+                    exportNexLauncher.launch("${name.ifBlank { "nextunnel-config" }}.nex")
+                }) { Text("Export", color = NexColors.AccentSoft) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { nexDialog = false }) {
+                    Text("Cancel", color = NexColors.TextSecondary)
+                }
+            },
+        )
+    }
+
     GlassScrollPage(
         header = {
             CompactScreenTitle(
@@ -366,6 +416,11 @@ fun EditConfigScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     SecondaryButton(R.drawable.ic_tabler_file_export, "Export JSON file") {
                         exportJsonLauncher.launch("${name.ifBlank { "nextunnel-config" }}.json")
+                    }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    SecondaryButton(R.drawable.ic_tabler_shield_lock, "Export .nex file") {
+                        nexDialog = true
                     }
                 }
             }

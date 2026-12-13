@@ -212,6 +212,10 @@ fun NexTunnelApp() {
             tab = Tab.Configs
             return
         }
+        if (selected.expired) {
+            TunnelState.log("ERROR", "Config expired: ${selected.name}")
+            return
+        }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
@@ -770,12 +774,14 @@ private fun ConfigsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val text = withContext(Dispatchers.IO) {
+                val bytes = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                    }.getOrDefault("")
+                        context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
+                    }.getOrDefault(ByteArray(0))
                 }
-                val parsed = parseImportText(text)
+                val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
+                    listOfNotNull(app.nextunnel.engine.NexFile.import(bytes))
+                } else parseImportText(String(bytes, Charsets.UTF_8))
                 if (parsed.isNotEmpty()) onImport(parsed)
                 else TunnelState.log("ERROR", "File import: no valid config found")
             }
@@ -982,8 +988,17 @@ private fun ConfigsScreen(
                             color = if (isSelected) NexColors.AccentSoft else NexColors.TextPrimary,
                         )
                         Text(
-                            "${config.endpoint} · ${config.detail}",
-                            fontSize = 12.sp, color = NexColors.TextSecondary,
+                            when {
+                                config.expired -> "Expired"
+                                config.locked && config.expiresAt > 0 ->
+                                    "Locked · expires " + java.text.SimpleDateFormat(
+                                        "yyyy-MM-dd", java.util.Locale.US,
+                                    ).format(java.util.Date(config.expiresAt))
+                                config.locked -> "Locked"
+                                else -> "${config.endpoint} · ${config.detail}"
+                            },
+                            fontSize = 12.sp,
+                            color = if (config.expired) NexColors.Amber else NexColors.TextSecondary,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -1001,18 +1016,20 @@ private fun ConfigsScreen(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ActionIcon(R.drawable.ic_tabler_gauge, "Ping") { ping(config) }
-                    ActionIcon(R.drawable.ic_tabler_pencil, "Edit") { onEdit(config) }
-                    ActionIcon(R.drawable.ic_tabler_copy, "Duplicate") {
-                        onImport(listOf(config.copy(
-                            id = System.currentTimeMillis(),
-                            name = config.name + " copy",
-                        )))
+                    if (!config.locked) {
+                        ActionIcon(R.drawable.ic_tabler_pencil, "Edit") { onEdit(config) }
+                        ActionIcon(R.drawable.ic_tabler_copy, "Duplicate") {
+                            onImport(listOf(config.copy(
+                                id = System.currentTimeMillis(),
+                                name = config.name + " copy",
+                            )))
+                        }
+                        ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
+                            clipboard.setText(AnnotatedString(LinkParser.toLink(config)))
+                            TunnelState.log("INFO", "Link copied: ${config.name}")
+                        }
+                        ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
                     }
-                    ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
-                        clipboard.setText(AnnotatedString(LinkParser.toLink(config)))
-                        TunnelState.log("INFO", "Link copied: ${config.name}")
-                    }
-                    ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
                     Spacer(Modifier.weight(1f))
                     ActionIcon(R.drawable.ic_tabler_trash, "Delete") { deleteTarget = config }
                 }
