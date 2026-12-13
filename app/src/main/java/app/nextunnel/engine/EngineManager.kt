@@ -143,7 +143,7 @@ object EngineManager {
                   address: 127.0.0.1
                   udp: 'udp'
                 misc:
-                  tcp-buffer-size: 262144
+                  tcp-buffer-size: 65536
                   udp-recv-buffer-size: 1048576
                   connect-timeout: 10000
                   tcp-read-write-timeout: 300000
