@@ -2,9 +2,12 @@ package app.nextunnel.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,21 +18,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.ui.focus.onFocusEvent
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -154,7 +148,7 @@ fun EditConfigScreen(
         if (p == null || p !in 1..65535) return "Port must be 1–65535."
         when (protocol) {
             Protocol.VLESS, Protocol.VMESS -> {
-                if (uuid.isBlank()) return "UUID is required (tap the dice to generate one)."
+                if (uuid.isBlank()) return "UUID is required."
                 runCatching { UUID.fromString(uuid.trim()) }
                     .onFailure { return "UUID format is invalid." }
             }
@@ -186,44 +180,19 @@ fun EditConfigScreen(
         }
     }
 
-    val focusManager = LocalFocusManager.current
-    var fieldFocused by remember { mutableStateOf(false) }
-    // Back first clears an active input field, then leaves the screen.
-    BackHandler {
-        if (fieldFocused) focusManager.clearFocus() else onBack()
-    }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { focusManager.clearFocus() })
-            },
-    ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .onFocusEvent { fieldFocused = it.hasFocus }
-            .hazeContent()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = {
-                if (fieldFocused) focusManager.clearFocus() else onBack()
-            }) {
-                Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
-            }
-            Text(
-                if (initial == null) "New config" else "Edit config",
-                fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
+    GlassScrollPage(
+        header = {
+            CompactScreenTitle(
+                title = if (initial == null) "New config" else "Edit config",
+                sideWidth = 48.dp,
+                leading = {
+                    IconButton(onClick = onBack) {
+                        Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                    }
+                },
             )
-        }
-        Spacer(Modifier.height(14.dp))
+        },
+    ) {
 
         // Protocol picker chips
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -253,17 +222,7 @@ fun EditConfigScreen(
         SectionCard("Credentials") {
             when (protocol) {
                 Protocol.VLESS, Protocol.VMESS -> {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            NexField("UUID", uuid, { uuid = it })
-                        }
-                        IconButton(onClick = { uuid = UUID.randomUUID().toString() }) {
-                            Icon(
-                                painterResource(R.drawable.ic_tabler_dice_5), "Generate UUID",
-                                tint = NexColors.AccentSoft,
-                            )
-                        }
-                    }
+                    NexField("UUID", uuid, { uuid = it })
                     if (protocol == Protocol.VMESS) {
                         NexField("ALTER ID", alterId, { alterId = it.filter(Char::isDigit) }, KeyboardType.Number)
                         DropdownRow(
@@ -423,7 +382,6 @@ fun EditConfigScreen(
         }
         Spacer(Modifier.height(22.dp))
     }
-    }
 }
 
 @Composable
@@ -433,6 +391,7 @@ fun SectionCard(title: String, content: @Composable () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
             .background(NexColors.Surface)
+            .animateContentSize(tween(220, easing = NexMotionEasing))
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         Text(
@@ -449,14 +408,17 @@ fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClic
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) NexColors.Accent else NexColors.SurfaceVariant)
-            .clickable { onClick() }
+            .background(animateColorAsState(
+                if (selected) NexColors.Accent else NexColors.SurfaceVariant,
+                tween(180, easing = NexMotionEasing), label = "chip",
+            ).value)
+            .motionClickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else NexColors.TextSecondary,
+            color = if (selected) NexColors.OnAccent else NexColors.TextSecondary,
             maxLines = 1,
         )
     }
@@ -465,6 +427,7 @@ fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClic
 @Composable
 fun DropdownRow(label: String, value: String, options: List<String>, onSelect: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val arrowRotation by animateFloatAsState(if (open) 180f else 0f, tween(180, easing = NexMotionEasing), label = "dropdownArrow")
     Spacer(Modifier.height(12.dp))
     FieldLabel(label)
     Box {
@@ -477,7 +440,7 @@ fun DropdownRow(label: String, value: String, options: List<String>, onSelect: (
                 .clip(RoundedCornerShape(14.dp))
                 .background(NexColors.Background)
                 .border(1.dp, NexColors.Border, RoundedCornerShape(14.dp))
-                .clickable { open = true }
+                .motionClickable { open = true }
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -485,6 +448,7 @@ fun DropdownRow(label: String, value: String, options: List<String>, onSelect: (
             Icon(
                 painterResource(R.drawable.ic_tabler_chevron_down), null,
                 tint = NexColors.TextSecondary,
+                modifier = Modifier.graphicsLayer { rotationZ = arrowRotation },
             )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {

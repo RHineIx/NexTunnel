@@ -19,6 +19,8 @@ enum class ThemeMode { System, Light, Dark }
  * Values are snapshot state so the theme sheet can restyle the whole UI.
  */
 object NexColors {
+    val BrandMint = Color(0xFF5FD3A5)
+    var OnAccent by mutableStateOf(Color.White)
     var Background by mutableStateOf(Color(0xFF0A0B0E))
     var Surface by mutableStateOf(Color(0xFF15181F))
     var SurfaceVariant by mutableStateOf(Color(0xFF1E222B))
@@ -65,13 +67,17 @@ object NexColors {
             Sky = Color(0xFF0369A1)
         }
         if (dynamic) {
+            OnAccent = Color.White
             Accent = Color(0xFF46587A)
             // AccentSoft is used for text/icons/borders, so on light it
             // must be the deep accent, not the pale dark-mode tint.
             AccentSoft = if (dark) Color(0xFFA9BCDD) else Color(0xFF46587A)
         } else {
-            Accent = Color(0xFF5B4BC4)
-            AccentSoft = if (dark) Color(0xFFB7ADFF) else Color(0xFF5B4BC4)
+            Accent = BrandMint
+            AccentSoft = if (dark) BrandMint else Color(0xFF0E7C5B)
+            OnAccent = Color(0xFF0B0F14)
+            SwitchTrack = BrandMint
+            SwitchThumb = Color(0xFF124D3D)
         }
     }
 }
@@ -97,7 +103,7 @@ fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
     } else {
         lightColorScheme(
             primary = NexColors.Accent,
-            onPrimary = Color.White,
+            onPrimary = NexColors.OnAccent,
             background = NexColors.Background,
             onBackground = NexColors.TextPrimary,
             surface = NexColors.Surface,
