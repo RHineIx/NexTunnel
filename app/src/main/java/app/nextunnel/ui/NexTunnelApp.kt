@@ -8,11 +8,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -24,19 +26,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
@@ -53,6 +55,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -100,6 +106,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import app.nextunnel.R
 import app.nextunnel.data.ConfigStore
@@ -144,11 +151,18 @@ private enum class Tab(val label: String, @DrawableRes val icon: Int) {
     Settings("Settings", R.drawable.ic_tabler_settings),
 }
 
+private fun screenRank(screen: String): Int = when (screen) {
+    "edit", "apps" -> Tab.entries.size
+    else -> Tab.entries.indexOfFirst { it.name == screen }.coerceAtLeast(0)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NexTunnelApp() {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(Tab.Home) }
     var editing by remember { mutableStateOf(false) }
+    var perAppPickerOpen by remember { mutableStateOf(false) }
     var editingConfig by remember { mutableStateOf<TunnelConfig?>(null) }
     val connected by TunnelState.connected.collectAsState()
     val connecting by TunnelState.connecting.collectAsState()
@@ -213,6 +227,21 @@ fun NexTunnelApp() {
     val logs by TunnelState.logs.collectAsState()
 
     val hazeState = rememberHazeState()
+    val inputFocus = remember { InputFocusState() }
+    val imeVisible = WindowInsets.isImeVisible
+    val dismissInput = rememberDismissInput(inputFocus, imeVisible)
+    val screen = when {
+        editing -> "edit"
+        perAppPickerOpen -> "apps"
+        else -> tab.name
+    }
+    BackHandler(enabled = inputFocus.hasFocus || imeVisible || screen != Tab.Home.name) {
+        if (!dismissInput()) {
+            editing = false
+            perAppPickerOpen = false
+            tab = Tab.Home
+        }
+    }
     var navHeightPx by remember { mutableStateOf(0) }
     val density = LocalDensity.current
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -220,35 +249,32 @@ fun NexTunnelApp() {
     NexTunnelTheme(dark = dark) {
       androidx.compose.runtime.CompositionLocalProvider(
           LocalHazeState provides hazeState,
-          LocalBottomNavClearance provides navHeight + 16.dp,
+          LocalBottomNavClearance provides (if (imeVisible) 16.dp else navHeight + 16.dp),
+          LocalInputFocus provides inputFocus,
       ) {
-        val focusManager = LocalFocusManager.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(NexColors.Background)
-                .pointerInput(Unit) {
-                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                .imePadding()
+                .pointerInput(dismissInput) {
+                    detectTapGestures(onTap = { dismissInput() })
                 },
         ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 AnimatedContent(
-                    targetState = if (editing) "edit" else tab.name,
+                    targetState = screen,
                     transitionSpec = {
-                        (fadeIn(tween(260)) + slideInHorizontally(tween(300)) { it / 14 })
-                            .togetherWith(
-                                fadeOut(tween(160)) +
-                                    slideOutHorizontally(tween(220)) { -it / 18 },
-                            )
+                        pageMotion(forward = screenRank(targetState) >= screenRank(initialState))
                     },
                     label = "screen",
                 ) { screen ->
                     when {
                         screen == "edit" -> EditConfigScreen(
                             initial = editingConfig,
-                            onBack = { editing = false },
+                            onBack = { if (!dismissInput()) editing = false },
                             onSave = { config ->
                                 val idx = configs.indexOfFirst { it.id == config.id }
                                 if (idx >= 0) configs[idx] = config else configs.add(config)
@@ -295,7 +321,11 @@ fun NexTunnelApp() {
                             logs = logs,
                             onClear = { TunnelState.clearLogs() },
                         )
+                        screen == "apps" -> PerAppPicker(
+                            onBack = { if (!dismissInput()) perAppPickerOpen = false },
+                        )
                         screen == Tab.Settings.name -> SettingsScreen(
+                            onOpenApps = { dismissInput(); perAppPickerOpen = true },
                             themeMode = themeMode,
                             dynamicColors = dynamicColors,
                             onThemeMode = {
@@ -319,20 +349,32 @@ fun NexTunnelApp() {
             }
             // Match the fade to the floating bar's measured bounds, including
             // the system inset. The fade is separate from its rounded surface.
-            BottomNavFade(
+            AnimatedVisibility(
+                visible = !imeVisible,
                 modifier = Modifier.align(Alignment.BottomCenter),
-                height = navHeight,
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .onSizeChanged { navHeightPx = it.height }
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                enter = fadeIn(tween(180, easing = NexMotionEasing)),
+                exit = fadeOut(tween(140, easing = NexMotionEasing)),
             ) {
-                BottomNav(current = tab, editing = editing) {
-                    tab = it
-                    editing = false
+                BottomNavFade(modifier = Modifier, height = navHeight)
+            }
+            AnimatedVisibility(
+                visible = !imeVisible,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn(tween(180, easing = NexMotionEasing)),
+                exit = fadeOut(tween(140, easing = NexMotionEasing)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .onSizeChanged { if (it.height > 0) navHeightPx = it.height }
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    BottomNav(current = tab, editing = editing) {
+                        dismissInput()
+                        tab = it
+                        editing = false
+                        perAppPickerOpen = false
+                    }
                 }
             }
         }
@@ -407,7 +449,7 @@ private fun HomeScreen(
                 )
                 val circleScale by animateFloatAsState(
                     if (connected) 1.04f else 1f,
-                    spring(dampingRatio = 0.55f, stiffness = 260f),
+                    spring(dampingRatio = 0.9f, stiffness = 320f),
                     label = "circleScale",
                 )
                 val iconTint by animateColorAsState(
@@ -433,7 +475,7 @@ private fun HomeScreen(
                             .graphicsLayer { scaleX = circleScale; scaleY = circleScale }
                             .clip(CircleShape)
                             .background(NexColors.Circle)
-                            .clickable { onToggleConnection() },
+                            .motionClickable { onToggleConnection() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -453,8 +495,8 @@ private fun HomeScreen(
                             else -> "Not connected"
                         },
                         transitionSpec = {
-                            (fadeIn(tween(240)) + scaleIn(tween(240), 0.94f))
-                                .togetherWith(fadeOut(tween(140)))
+                            (fadeIn(tween(200, easing = NexMotionEasing)) + scaleIn(tween(200, easing = NexMotionEasing), 0.98f))
+                                .togetherWith(fadeOut(tween(140, easing = NexMotionEasing)))
                         },
                         label = "status",
                     ) { status ->
@@ -478,9 +520,11 @@ private fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(20.dp))
+            val connectPress = remember { MutableInteractionSource() }
             Button(
                 onClick = onToggleConnection,
-                modifier = Modifier.fillMaxWidth().height(58.dp),
+                interactionSource = connectPress,
+                modifier = Modifier.fillMaxWidth().height(58.dp).pressFeedback(connectPress),
                 shape = RoundedCornerShape(20.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = animateColorAsState(
@@ -512,7 +556,7 @@ private fun HomeScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
-                    .clickable { onOpenConfigs() }
+                    .motionClickable { onOpenConfigs() }
                     .padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -710,12 +754,15 @@ private fun ConfigsScreen(
         }
     }
 
-    if (importOpen) {
+    NexAnimatedDialog(if (importOpen) Unit else null) { _, motion ->
         AlertDialog(
+            modifier = Modifier.imePadding().then(motion),
+            properties = DialogProperties(decorFitsSystemWindows = false),
             onDismissRequest = { importOpen = false },
             containerColor = NexColors.Surface,
             title = { Text("Import link(s)") },
             text = {
+                DialogInputScope {
                 Column {
                     Text(
                         "Paste one or more vless:// vmess:// trojan:// ss:// ssh:// links, one per line.",
@@ -723,11 +770,12 @@ private fun ConfigsScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
+                        enabled = importOpen,
                         value = importText,
                         onValueChange = { importText = it; importError = "" },
                         placeholder = { Text("vless://…", color = NexColors.TextSecondary) },
                         isError = importError.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().height(130.dp),
+                        modifier = Modifier.fillMaxWidth().height(130.dp).trackInputFocus(),
                         colors = nexTextFieldColors(),
                         shape = RoundedCornerShape(14.dp),
                     )
@@ -736,48 +784,58 @@ private fun ConfigsScreen(
                         Text(importError, color = Color(0xFFF87171), fontSize = 12.sp)
                     }
                 }
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val parsed = parseImportText(importText)
-                    if (parsed.isNotEmpty()) {
-                        onImport(parsed)
-                        importOpen = false
-                        importText = ""
-                    } else importError = "Could not parse any link."
+                TextButton(enabled = importOpen, onClick = {
+                    if (importOpen) {
+                        val parsed = parseImportText(importText)
+                        if (parsed.isNotEmpty()) {
+                            importOpen = false
+                            onImport(parsed)
+                            importText = ""
+                        } else importError = "Could not parse any link."
+                    }
                 }) { Text("Import", color = NexColors.AccentSoft) }
             },
             dismissButton = {
-                TextButton(onClick = { importOpen = false }) {
+                TextButton(enabled = importOpen, onClick = { importOpen = false }) {
                     Text("Cancel", color = NexColors.TextSecondary)
                 }
             },
         )
     }
 
-    deleteTarget?.let { target ->
+    NexAnimatedDialog(deleteTarget) { target, motion ->
         AlertDialog(
+            modifier = motion,
             onDismissRequest = { deleteTarget = null },
             containerColor = NexColors.Surface,
             title = { Text("Delete config?") },
             text = { Text(target.name, color = NexColors.TextSecondary) },
             confirmButton = {
-                TextButton(onClick = { onDelete(target); deleteTarget = null }) {
+                TextButton(enabled = deleteTarget != null, onClick = {
+                    if (deleteTarget != null) {
+                        deleteTarget = null
+                        onDelete(target)
+                    }
+                }) {
                     Text("Delete", color = Color(0xFFF87171))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
+                TextButton(enabled = deleteTarget != null, onClick = { deleteTarget = null }) {
                     Text("Cancel", color = NexColors.TextSecondary)
                 }
             },
         )
     }
 
-    qrTarget?.let { target ->
+    NexAnimatedDialog(qrTarget) { target, motion ->
         val link = remember(target) { LinkParser.toLink(target) }
         val qrBitmap = remember(link) { encodeQr(link) }
         AlertDialog(
+            modifier = motion,
             onDismissRequest = { qrTarget = null },
             containerColor = NexColors.Surface,
             title = { Text(target.name) },
@@ -798,13 +856,15 @@ private fun ConfigsScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    clipboard.setText(AnnotatedString(link))
-                    qrTarget = null
+                TextButton(enabled = qrTarget != null, onClick = {
+                    if (qrTarget != null) {
+                        qrTarget = null
+                        clipboard.setText(AnnotatedString(link))
+                    }
                 }) { Text("Copy link", color = NexColors.AccentSoft) }
             },
             dismissButton = {
-                TextButton(onClick = { qrTarget = null }) {
+                TextButton(enabled = qrTarget != null, onClick = { qrTarget = null }) {
                     Text("Close", color = NexColors.TextSecondary)
                 }
             },
@@ -854,7 +914,7 @@ private fun ConfigsScreen(
                         if (isSelected) NexColors.AccentSoft else Color.Transparent,
                         RoundedCornerShape(24.dp),
                     )
-                    .clickable { onSelect(config) }
+                    .motionClickable { onSelect(config) }
                     .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -924,7 +984,7 @@ private fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Uni
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(NexColors.SurfaceVariant)
-            .clickable { onClick() }
+            .motionClickable { onClick() }
             .padding(9.dp),
     ) {
         Icon(painterResource(icon), label, tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp))
@@ -985,15 +1045,13 @@ private fun encodeQr(text: String): Bitmap? = runCatching {
 private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var query by remember { mutableStateOf("") }
     var captureDebug by remember { mutableStateOf(false) }
     var frozen by remember { mutableStateOf<List<LogLine>?>(null) }
     var levelFilter by remember { mutableStateOf<String?>(null) }
     val source = frozen ?: logs
     val visible = source.filter { entry ->
         (levelFilter == null || entry.level == levelFilter) &&
-            (captureDebug || entry.level != "DEBUG") &&
-            (query.isBlank() || entry.message.contains(query, ignoreCase = true))
+            (captureDebug || entry.level != "DEBUG")
     }
     fun logsText() = visible.joinToString("\n") { "${it.time} ${it.level} ${it.message}" }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -1039,40 +1097,8 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 },
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                placeholder = { Text("Search logs", color = NexColors.TextSecondary) },
-                leadingIcon = {
-                    Icon(painterResource(R.drawable.ic_tabler_search), null, tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = nexTextFieldColors(),
-                shape = RoundedCornerShape(18.dp),
-            )
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
-                    val count = source.count { it.level == level }
-                    val active = levelFilter == level
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) NexColors.Accent else NexColors.SurfaceVariant)
-                            .clickable { levelFilter = if (active) null else level }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) {
-                        Text(
-                            "$level $count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (active) Color.White else NexColors.TextSecondary,
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
             DiagnosticsCard()
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Capture DEBUG details", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -1093,6 +1119,27 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     color = if (frozen != null) NexColors.Amber else NexColors.Teal,
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
+                    val count = source.count { it.level == level }
+                    val active = levelFilter == level
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(animateColorAsState(if (active) NexColors.Accent else NexColors.SurfaceVariant, tween(180, easing = NexMotionEasing), label = "logFilter").value)
+                            .motionClickable { levelFilter = if (active) null else level }
+                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "$level $count", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (active) Color.White else NexColors.TextSecondary,
+                        )
+                    }
+                }
+            }
             if (visible.isEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = navClearance),
@@ -1107,17 +1154,23 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     Text("No recorded events yet", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                val scroll = rememberScrollState()
-                LaunchedEffect(visible.size, frozen) {
-                    if (frozen == null) scroll.animateScrollTo(scroll.maxValue)
+                val listState = rememberLazyListState()
+                LaunchedEffect(visible.size, visible.lastOrNull(), frozen) {
+                    if (frozen == null) {
+                        // Do not animate across hundreds of rows when opening Logs.
+                        if (visible.lastIndex - listState.firstVisibleItemIndex > 24) {
+                            listState.scrollToItem(visible.lastIndex)
+                        } else {
+                            listState.animateScrollToItem(visible.lastIndex)
+                        }
+                    }
                 }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth().weight(1f)
-                        .verticalScroll(scroll)
-                        .padding(top = 14.dp, bottom = navClearance),
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    state = listState,
+                    contentPadding = PaddingValues(top = 10.dp, bottom = navClearance),
                 ) {
-                    visible.forEach { entry ->
+                    items(visible) { entry ->
                         Row(modifier = Modifier.padding(vertical = 5.dp)) {
                             Text(
                                 entry.level, fontSize = 11.sp, fontWeight = FontWeight.Bold,
@@ -1146,6 +1199,7 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
 
 @Composable
 private fun SettingsScreen(
+    onOpenApps: () -> Unit,
     themeMode: ThemeMode,
     dynamicColors: Boolean,
     onThemeMode: (ThemeMode) -> Unit,
@@ -1163,8 +1217,7 @@ private fun SettingsScreen(
     var localPort by remember { mutableStateOf(Settings.getInt(context, "localPort", 10808).toString()) }
     var dns1 by remember { mutableStateOf(Settings.getString(context, "dns1", "1.1.1.1")) }
     var dns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
-    var perAppPickerOpen by remember { mutableStateOf(false) }
-    var perAppCount by remember { mutableStateOf(Settings.getStringSet(context, "perAppPackages").size) }
+    val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -1189,14 +1242,6 @@ private fun SettingsScreen(
             val parsed = parseImportText(text)
             if (parsed.isNotEmpty()) onImport(parsed)
         }
-    }
-
-    if (perAppPickerOpen) {
-        PerAppPicker(onBack = {
-            perAppPickerOpen = false
-            perAppCount = Settings.getStringSet(context, "perAppPackages").size
-        })
-        return
     }
 
     GlassScrollPage(header = { ScreenTitle("Settings") }) {
@@ -1269,7 +1314,7 @@ private fun SettingsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(NexColors.SurfaceVariant)
-                    .clickable { perAppPickerOpen = true }
+                    .motionClickable { onOpenApps() }
                     .padding(horizontal = 16.dp, vertical = 15.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1350,7 +1395,7 @@ private fun PerAppPicker(onBack: () -> Unit) {
             leadingIcon = {
                 Icon(painterResource(R.drawable.ic_tabler_search), null, tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp))
             },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().trackInputFocus(),
             colors = nexTextFieldColors(), shape = RoundedCornerShape(16.dp),
         )
         Spacer(Modifier.height(12.dp))
@@ -1364,7 +1409,7 @@ private fun PerAppPicker(onBack: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable {
+                        .motionClickable {
                             selected = if (pkg in selected) selected - pkg else selected + pkg
                             Settings.putStringSet(context, "perAppPackages", selected)
                         }
@@ -1443,7 +1488,7 @@ private fun ThemeOption(
                 if (selected) NexColors.AccentSoft.copy(alpha = 0.5f) else NexColors.Border,
                 RoundedCornerShape(16.dp),
             )
-            .clickable { onClick() }
+            .motionClickable { onClick() }
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1496,15 +1541,15 @@ private fun DiagnosticsCard() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(NexColors.Surface)
-            .animateContentSize(tween(300))
-            .padding(18.dp),
+            .animateContentSize(tween(200, easing = NexMotionEasing))
+            .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(8.dp)
                     .clip(CircleShape)
                     .background(
                         animateColorAsState(
@@ -1514,35 +1559,35 @@ private fun DiagnosticsCard() {
                     ),
             )
             Spacer(Modifier.size(9.dp))
-            Text("Diagnostics", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            Text(session, fontSize = 13.sp, color = NexColors.TextSecondary)
+            Text(session, fontSize = 11.sp, color = NexColors.TextSecondary)
         }
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(NexColors.SurfaceVariant)
-                    .padding(14.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                Text("↓ Download", fontSize = 12.sp, color = NexColors.TextSecondary)
-                Spacer(Modifier.height(4.dp))
-                Text(formatSpeed(downBps), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexColors.Teal)
-                Text("Total ${formatBytes(downTotal)}", fontSize = 12.sp, color = NexColors.TextSecondary)
+                Text("↓ Download", fontSize = 11.sp, color = NexColors.TextSecondary)
+                Spacer(Modifier.height(2.dp))
+                Text(formatSpeed(downBps), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = NexColors.Teal)
+                Text("Total ${formatBytes(downTotal)}", fontSize = 11.sp, color = NexColors.TextSecondary)
             }
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(NexColors.SurfaceVariant)
-                    .padding(14.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
-                Text("↑ Upload", fontSize = 12.sp, color = NexColors.TextSecondary)
-                Spacer(Modifier.height(4.dp))
-                Text(formatSpeed(upBps), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexColors.AccentSoft)
-                Text("Total ${formatBytes(upTotal)}", fontSize = 12.sp, color = NexColors.TextSecondary)
+                Text("↑ Upload", fontSize = 11.sp, color = NexColors.TextSecondary)
+                Spacer(Modifier.height(2.dp))
+                Text(formatSpeed(upBps), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = NexColors.AccentSoft)
+                Text("Total ${formatBytes(upTotal)}", fontSize = 11.sp, color = NexColors.TextSecondary)
             }
         }
     }
@@ -1568,10 +1613,10 @@ private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
                     .background(
                         animateColorAsState(
                             if (selected) NexColors.SurfaceVariant else Color.Transparent,
-                            tween(250), label = "navSel",
+                            tween(200, easing = NexMotionEasing), label = "navSel",
                         ).value,
                     )
-                    .clickable { onSelect(tab) }
+                    .motionClickable { onSelect(tab) }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -1579,7 +1624,7 @@ private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
                     painterResource(tab.icon), tab.label,
                     tint = animateColorAsState(
                         if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
-                        tween(250), label = "navIcon",
+                        tween(200, easing = NexMotionEasing), label = "navIcon",
                     ).value,
                     modifier = Modifier.size(23.dp),
                 )
@@ -1605,7 +1650,7 @@ private fun ImportAction(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
             .background(NexColors.Surface)
-            .clickable { onClick() }
+            .motionClickable { onClick() }
             .padding(vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1617,9 +1662,11 @@ private fun ImportAction(
 
 @Composable
 fun PrimaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(56.dp),
+        interactionSource = press,
+        modifier = Modifier.fillMaxWidth().height(56.dp).pressFeedback(press),
         shape = RoundedCornerShape(20.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = NexColors.Accent, contentColor = Color.White,
@@ -1633,9 +1680,11 @@ fun PrimaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
 
 @Composable
 fun SecondaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        interactionSource = press,
+        modifier = Modifier.fillMaxWidth().height(52.dp).pressFeedback(press),
         shape = RoundedCornerShape(18.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = NexColors.SurfaceVariant,
@@ -1649,8 +1698,8 @@ fun SecondaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
 }
 
 @Composable
-fun FieldLabel(text: String) {
-    Text(text, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = NexColors.TextSecondary)
+fun FieldLabel(text: String, color: Color = NexColors.TextSecondary) {
+    Text(text, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = color)
     Spacer(Modifier.height(7.dp))
 }
 
@@ -1664,14 +1713,20 @@ fun NexField(
     singleLine: Boolean = true,
 ) {
     var showPassword by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val labelColor by animateColorAsState(
+        if (focused) NexColors.AccentSoft else NexColors.TextSecondary,
+        tween(180, easing = NexMotionEasing),
+        label = "fieldFocus",
+    )
     Spacer(Modifier.height(12.dp))
-    FieldLabel(label)
+    FieldLabel(label, labelColor)
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = singleLine,
         minLines = if (singleLine) 1 else 3,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().trackInputFocus { focused = it },
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         visualTransformation = if (password && !showPassword) {
             PasswordVisualTransformation()
