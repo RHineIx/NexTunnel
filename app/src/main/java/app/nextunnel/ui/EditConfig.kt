@@ -376,26 +376,62 @@ fun EditConfigScreen(
             }
         }
 
-        SectionCard("Advanced") {
-            ToggleRow("Lock config (hide details)", nexLocked) { nexLocked = it }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    NexField("EXPIRY DATE (YYYY-MM-DD, BLANK = NEVER)", nexExpiry, { nexExpiry = it })
+        SectionCard("Export (.nex)") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_shield_lock), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Lock config", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Hide server details after import",
+                        fontSize = 12.sp, color = NexColors.TextSecondary,
+                    )
                 }
-                Box(modifier = Modifier.weight(0.55f)) {
-                    SecondaryButton(R.drawable.ic_tabler_calendar, "Calendar") {
-                        showDatePicker = true
-                    }
+                NexSwitch(nexLocked) { nexLocked = it }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_calendar), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Expiry date", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (nexExpiry.isBlank()) "Never expires" else "Expires $nexExpiry",
+                        fontSize = 12.sp, color = NexColors.TextSecondary,
+                    )
+                }
+                NexSwitch(nexExpiry.isNotBlank()) { on ->
+                    if (on) showDatePicker = true else nexExpiry = ""
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            if (nexExpiry.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(NexColors.SurfaceVariant)
+                        .motionClickable { showDatePicker = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        nexExpiry, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("Change", fontSize = 13.sp, color = NexColors.AccentSoft)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_file_export, "Export .nex file") {
+                    SecondaryButton(R.drawable.ic_tabler_file_export, "Export .nex") {
                         error = validate()
                         if (error.isBlank())
                             exportNexLauncher.launch("${name.ifBlank { "nextunnel-config" }}.nex")
@@ -403,7 +439,7 @@ fun EditConfigScreen(
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                    SecondaryButton(R.drawable.ic_tabler_link, "Copy nex:// link") {
+                    SecondaryButton(R.drawable.ic_tabler_link, "Copy link") {
                         error = validate()
                         if (error.isBlank()) {
                             clipboard.setText(androidx.compose.ui.text.AnnotatedString(
