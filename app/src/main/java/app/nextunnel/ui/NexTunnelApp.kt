@@ -238,14 +238,21 @@ fun NexTunnelApp() {
         perAppPickerOpen -> "apps"
         else -> tab.name
     }
-    // A new capture graph for each destination: never sample the outgoing page.
-    val hazeState = key(screen) { rememberHazeState() }
+    // One stable capture graph: swapping HazeState (or the provider above
+    // AnimatedContent) mid-transition resets the transition and the page
+    // never changes. Outgoing headers are hidden via LocalPageActive.
+    val hazeState = rememberHazeState()
     val activeScreen = screen
+    // Hierarchical back: dismiss input first, then leave the topmost
+    // screen back to where it was opened from (editor -> its tab,
+    // per-app picker -> Settings), then any tab -> Home. Home exits.
     BackHandler(enabled = inputFocus.hasFocus || imeVisible || screen != Tab.Home.name) {
         if (!dismissInput()) {
-            editing = false
-            perAppPickerOpen = false
-            tab = Tab.Home
+            when {
+                editing -> editing = false
+                perAppPickerOpen -> perAppPickerOpen = false
+                tab != Tab.Home -> tab = Tab.Home
+            }
         }
     }
     var navHeightPx by remember { mutableStateOf(0) }
@@ -279,7 +286,6 @@ fun NexTunnelApp() {
                 ) { screen ->
                     val active = screen == activeScreen
                     androidx.compose.runtime.CompositionLocalProvider(
-                        LocalHazeState provides (if (active) hazeState else null),
                         LocalPageActive provides active,
                     ) {
                     when {
