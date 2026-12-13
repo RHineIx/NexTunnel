@@ -125,11 +125,13 @@ object ConfigBuilder {
             else -> o.put("protocol", "freedom")
         }
         o.put("streamSettings", streamSettings(c))
-        // Mux on for mux-capable protocols: without it every flow opens
-        // a new WebSocket and the CDN/server closes many of them
-        // (ERR_CONNECTION_CLOSED on sites, 2026-12-13 device test).
-        if (c.protocol == Protocol.VLESS || c.protocol == Protocol.VMESS ||
-            c.protocol == Protocol.TROJAN
+        // Mux follows the editor toggle (default off) so it can be
+        // A/B tested on-device. Forced-on mux capped throughput at
+        // ~60 Mbps vs DarkTunnel 69 on red15 (2026-12-13, hev build);
+        // the earlier mux-off site failures were confounded by IPv6
+        // TUN + QUIC blackhole, both since removed.
+        if (c.muxEnabled && (c.protocol == Protocol.VLESS ||
+                c.protocol == Protocol.VMESS || c.protocol == Protocol.TROJAN)
         ) {
             o.put("mux", JSONObject().put("enabled", true).put("concurrency", 4))
         }
