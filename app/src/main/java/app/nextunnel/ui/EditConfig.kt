@@ -15,16 +15,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
@@ -199,31 +196,27 @@ fun EditConfigScreen(
                 detectTapGestures(onTap = { focusManager.clearFocus() })
             },
     ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .onFocusEvent { fieldFocused = it.hasFocus }
-            .hazeContent()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = {
-                if (fieldFocused) focusManager.clearFocus() else onBack()
-            }) {
-                Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+    GlassScrollPage(
+        contentModifier = Modifier.onFocusEvent { fieldFocused = it.hasFocus },
+        header = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = {
+                    if (fieldFocused) focusManager.clearFocus() else onBack()
+                }) {
+                    Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                }
+                Text(
+                    if (initial == null) "New config" else "Edit config",
+                    fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
             }
-            Text(
-                if (initial == null) "New config" else "Edit config",
-                fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(14.dp))
+        },
+    ) {
 
         // Protocol picker chips
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

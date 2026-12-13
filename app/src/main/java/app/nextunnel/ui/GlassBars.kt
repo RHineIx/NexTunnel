@@ -1,0 +1,186 @@
+package app.nextunnel.ui
+
+import android.os.Build
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+
+internal val LocalBottomNavClearance = compositionLocalOf { 112.dp }
+
+private val GlassEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+private val HeaderMaskFade = 32.dp
+private val HeaderTintFade = 56.dp
+private val HeaderFallbackFade = 48.dp
+private val BottomTintFade = 60.dp
+private val HeaderOverscan = 20.dp
+
+/**
+ * A fixed header over a single scrolling Haze source. The measured header
+ * height reserves room for the first row, but scrolling can pass underneath.
+ * Keep the header and its blur out of the capture to avoid feedback loops.
+ */
+@Composable
+internal fun GlassScrollPage(
+    header: @Composable ColumnScope.() -> Unit,
+    contentModifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navClearance = LocalBottomNavClearance.current
+    var headerHeightPx by remember { mutableStateOf(0) }
+    val headerHeight = if (headerHeightPx > 0) {
+        with(density) { headerHeightPx.toDp() }
+    } else {
+        statusInset + 64.dp
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(contentModifier)
+                .hazeContent()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 18.dp, end = 18.dp, bottom = navClearance),
+        ) {
+            Spacer(Modifier.height(headerHeight))
+            content()
+        }
+        HeaderBackdrop(
+            modifier = Modifier.align(Alignment.TopCenter),
+            height = headerHeight + HeaderOverscan,
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .onSizeChanged { headerHeightPx = it.height }
+                .statusBarsPadding()
+                .padding(horizontal = 18.dp),
+            content = header,
+        )
+    }
+}
+
+/**
+ * Separate alpha ramps: the blur disappears first, while the theme tint
+ * fades over a longer distance. No rectangular opaque background is drawn.
+ */
+@Composable
+private fun HeaderBackdrop(modifier: Modifier, height: Dp) {
+    val state = LocalHazeState.current
+    val color = NexColors.Background
+    val blurAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        state?.blurEnabled == true
+    val mask = remember(height) {
+        fadeBrush(Color.White, height, HeaderMaskFade, towardsBottom = false)
+    }
+    val tint = remember(color, height, blurAvailable) {
+        fadeBrush(
+            color.copy(alpha = if (blurAvailable) 160f / 255f else 210f / 255f),
+            height,
+            if (blurAvailable) HeaderTintFade else HeaderFallbackFade,
+            towardsBottom = false,
+        )
+    }
+
+    Box(modifier.fillMaxWidth().height(height)) {
+        if (blurAvailable && state != null) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .hazeEffect(state) {
+                        backgroundColor = color
+                        blurRadius = 24.dp
+                        this.mask = mask
+                        tints = listOf(HazeTint(Color.Transparent))
+                        fallbackTint = HazeTint(Color.Transparent)
+                        noiseFactor = 0f
+                    },
+            )
+        }
+        Box(Modifier.fillMaxSize().background(tint))
+    }
+}
+
+/** A separate 60dp theme-colored fade behind the floating tabs, not a solid parent. */
+@Composable
+internal fun BottomNavFade(modifier: Modifier, height: Dp) {
+    val color = NexColors.Background
+    val brush = remember(color, height) {
+        fadeBrush(color.copy(alpha = 0.81f), height, BottomTintFade, towardsBottom = true)
+    }
+    Box(modifier.fillMaxWidth().height(height).background(brush))
+}
+
+/** Only the caller's clipped rounded navigation surface receives the blur. */
+@Composable
+internal fun Modifier.navigationGlass(): Modifier {
+    val state = LocalHazeState.current
+    val background = NexColors.Background
+    val surface = NexColors.Surface
+    val blurAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        state?.blurEnabled == true
+    return if (blurAvailable && state != null) {
+        this.hazeEffect(state) {
+            blurRadius = 24.dp
+            backgroundColor = background
+            tints = listOf(HazeTint(Color.Transparent))
+            fallbackTint = HazeTint(surface)
+            noiseFactor = 0f
+        }.background(surface.copy(alpha = 0.72f))
+    } else {
+        this.background(surface)
+    }
+}
+
+/**
+ * Eight eased alpha stops in a fixed dp transition. The remaining area is
+ * clamped to the endpoint color; neither direction emits duplicate stops.
+ */
+private fun fadeBrush(
+    color: Color,
+    height: Dp,
+    transition: Dp,
+    towardsBottom: Boolean,
+): Brush {
+    val fraction = (transition.value / height.value.coerceAtLeast(1f)).coerceIn(0.001f, 1f)
+    val stops = Array(8) { index ->
+        val t = index / 7f
+        val eased = GlassEasing.transform(t)
+        val position = if (towardsBottom) fraction * t else 1f - fraction + fraction * t
+        val opacity = if (towardsBottom) eased else 1f - eased
+        position to color.copy(alpha = color.alpha * opacity)
+    }
+    return Brush.verticalGradient(*stops)
+}

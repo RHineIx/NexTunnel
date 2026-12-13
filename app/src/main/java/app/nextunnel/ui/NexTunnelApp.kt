@@ -36,6 +36,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -78,12 +81,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -111,7 +114,6 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
@@ -207,8 +209,15 @@ fun NexTunnelApp() {
     val logs by TunnelState.logs.collectAsState()
 
     val hazeState = rememberHazeState()
+    var navHeightPx by remember { mutableStateOf(0) }
+    val density = LocalDensity.current
+    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navHeight = if (navHeightPx > 0) with(density) { navHeightPx.toDp() } else 96.dp + navInset
     NexTunnelTheme(dark = dark) {
-      androidx.compose.runtime.CompositionLocalProvider(LocalHazeState provides hazeState) {
+      androidx.compose.runtime.CompositionLocalProvider(
+          LocalHazeState provides hazeState,
+          LocalBottomNavClearance provides navHeight + 16.dp,
+      ) {
         val focusManager = LocalFocusManager.current
         Box(
             modifier = Modifier
@@ -304,28 +313,16 @@ fun NexTunnelApp() {
                     }
                 }
             }
-            // Floating navigation: no opaque parent, content stays
-            // visible behind and around the rounded surface.
-            // 60dp theme-colored gradient behind the floating nav
-            // (Nekogram main-tabs style), no opaque container.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = bezierStops(
-                                NexColors.Background.copy(alpha = 0.85f), 0f, 1f,
-                            ).reversedArray()
-                                .map { (1f - it.first) to it.second }
-                                .sortedBy { it.first }.toTypedArray(),
-                        ),
-                    ),
+            // Match the fade to the floating bar's measured bounds, including
+            // the system inset. The fade is separate from its rounded surface.
+            BottomNavFade(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                height = navHeight,
             )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .onSizeChanged { navHeightPx = it.height }
                     .navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
@@ -358,18 +355,13 @@ private fun HomeScreen(
     var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
     val localPort = Settings.getInt(context, "localPort", 10808)
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .hazeContent()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
+    GlassScrollPage(
+        header = {
+            Spacer(Modifier.height(16.dp))
+            Text("NexTunnel", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(20.dp))
+        },
     ) {
-        Spacer(Modifier.height(16.dp))
-        Text("NexTunnel", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
 
         // Hero status card
         Column(
@@ -587,7 +579,6 @@ private fun HomeScreen(
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
         Spacer(Modifier.height(18.dp))
-    }
     }
 }
 
@@ -809,16 +800,7 @@ private fun ConfigsScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .hazeContent()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
-    ) {
-        ScreenTitle("Configs")
+    GlassScrollPage(header = { ScreenTitle("Configs") }) {
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             ImportAction(R.drawable.ic_tabler_link, "Link", Modifier.weight(1f)) { importOpen = true }
             ImportAction(R.drawable.ic_tabler_qrcode, "QR image", Modifier.weight(1f)) {
@@ -923,7 +905,6 @@ private fun ConfigsScreen(
         PrimaryButton(R.drawable.ic_tabler_plus, "Add manually", onAdd)
         Spacer(Modifier.height(18.dp))
     }
-    }
 }
 
 @Composable
@@ -1012,10 +993,11 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
         }
     }
 
+    val navClearance = LocalBottomNavClearance.current
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
+                .padding(horizontal = 18.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
@@ -1088,7 +1070,7 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
             }
             if (visible.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = navClearance),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -1108,7 +1090,7 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth().weight(1f)
                         .verticalScroll(scroll)
-                        .padding(top = 14.dp, bottom = 80.dp),
+                        .padding(top = 14.dp, bottom = navClearance + 80.dp),
                 ) {
                     visible.forEach { entry ->
                         Row(modifier = Modifier.padding(vertical = 5.dp)) {
@@ -1135,7 +1117,7 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = 18.dp)
+                .padding(end = 18.dp, bottom = navClearance + 8.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(NexColors.SurfaceVariant)
                 .clickable { frozen = if (frozen == null) logs else null }
@@ -1210,16 +1192,7 @@ private fun SettingsScreen(
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .hazeContent()
-            .verticalScroll(rememberScrollState())
-            .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
-    ) {
-        ScreenTitle("Settings")
+    GlassScrollPage(header = { ScreenTitle("Settings") }) {
         SectionCard("Appearance") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
@@ -1323,7 +1296,6 @@ private fun SettingsScreen(
         )
         Spacer(Modifier.height(18.dp))
     }
-    }
 }
 
 @Composable
@@ -1344,10 +1316,11 @@ private fun PerAppPicker(onBack: () -> Unit) {
     val visible = apps.filter {
         query.isBlank() || it.second.contains(query, true) || it.first.contains(query, true)
     }
+    val navClearance = LocalBottomNavClearance.current
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
+            .padding(horizontal = 18.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -1374,7 +1347,9 @@ private fun PerAppPicker(onBack: () -> Unit) {
         )
         Spacer(Modifier.height(12.dp))
         Column(
-            modifier = Modifier.fillMaxWidth().weight(1f).hazeContent().verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = navClearance),
         ) {
             visible.forEach { (pkg, label) ->
                 Row(
@@ -1404,25 +1379,7 @@ private fun PerAppPicker(onBack: () -> Unit) {
     }
 }
 
-/* ---------------- Glass top bar (Telegram style) ---------------- */
-
-/**
- * Eight gradient stops with cubic-Bezier easing (0.42, 0, 0.58, 1),
- * mirroring Nekogram's GradientProtectionDrawable.fillColors: full
- * alpha until [fadeStart], then easing to transparent at [fadeEnd].
- */
-fun bezierStops(color: Color, fadeStart: Float, fadeEnd: Float): Array<Pair<Float, Color>> {
-    val easing = androidx.compose.animation.core.CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
-    val stops = ArrayList<Pair<Float, Color>>(9)
-    stops.add(0f to color)
-    for (i in 0..7) {
-        val t = i / 7f
-        val pos = fadeStart + (fadeEnd - fadeStart) * t
-        stops.add(pos to color.copy(alpha = color.alpha * (1f - easing.transform(t))))
-    }
-    return stops.toTypedArray()
-}
-
+/* ---------------- Shared screen titles ---------------- */
 
 @Composable
 fun ScreenTitle(title: String) {
@@ -1587,20 +1544,11 @@ private fun DiagnosticsCard() {
 
 @Composable
 private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
-    val hazeState = LocalHazeState.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
-            .then(
-                if (hazeState != null) {
-                    Modifier.hazeEffect(hazeState) {
-                        blurRadius = 24.dp
-                        backgroundColor = NexColors.Background
-                    }
-                } else Modifier,
-            )
-            .background(NexColors.Surface.copy(alpha = 0.72f))
+            .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
             .padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
