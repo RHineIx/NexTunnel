@@ -1381,7 +1381,7 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Version 1.3.4",
+            "Version 1.4.0",
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
