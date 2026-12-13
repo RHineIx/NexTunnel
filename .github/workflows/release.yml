@@ -110,11 +110,17 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
-          # Fail the release if any engine binary is missing from the APK.
+          # Fail the release if any engine binary is missing from the APK:
+          # 4 Go engines (libnex*.so) + hev-socks5-tunnel (JNI tun2socks).
           ENGINES="$(unzip -l "$APK" | grep -c 'lib/arm64-v8a/libnex[a-z0-9]*\.so' || true)"
-          echo "Engine binaries inside the APK: $ENGINES"
-          if [ "$ENGINES" -ne 5 ]; then
-            echo "::error::Expected 5 engine binaries in lib/arm64-v8a, found $ENGINES"
+          echo "Go engine binaries inside the APK: $ENGINES"
+          if [ "$ENGINES" -ne 4 ]; then
+            echo "::error::Expected 4 libnex*.so engines in lib/arm64-v8a, found $ENGINES"
+            unzip -l "$APK" | grep 'lib/' || true
+            exit 1
+          fi
+          if ! unzip -l "$APK" | grep -q 'lib/arm64-v8a/libhev-socks5-tunnel\.so'; then
+            echo "::error::libhev-socks5-tunnel.so missing from lib/arm64-v8a"
             unzip -l "$APK" | grep 'lib/' || true
             exit 1
           fi
