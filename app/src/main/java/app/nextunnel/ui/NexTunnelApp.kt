@@ -15,8 +15,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.expandHorizontally
@@ -58,6 +56,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -104,6 +103,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -1606,9 +1606,16 @@ private fun ThemeOption(
 
 @Composable
 private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
-    // Fixed-width container: the Haze glass layer cannot follow an animated
-    // container size (ghosting). Items redistribute inside instead.
-    BoxWithConstraints(
+    // Keep the Haze surface at a fixed size. One progress value drives both
+    // the optional slot and its gap, so Row always distributes the full width.
+    val logsProgress by animateFloatAsState(
+        targetValue = if (logsEnabled) 1f else 0f,
+        animationSpec = tween(320, easing = NexMotionEasing),
+        label = "navLogsProgress",
+    )
+    val spacing = 4.dp
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
@@ -1616,55 +1623,53 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
             .padding(6.dp),
     ) {
-        val visibleCount by animateFloatAsState(
-            targetValue = if (logsEnabled) 4f else 3f,
-            animationSpec = tween(320, easing = NexMotionEasing),
-            label = "navCount",
-        )
-        val spacing = 4.dp
-        val itemWidth = (maxWidth - spacing * 3) / visibleCount
-        Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            Tab.entries.forEach { tab ->
-                val selected = tab == current && !editing
-                val width by animateDpAsState(
-                    targetValue = if (tab == Tab.Logs && !logsEnabled) 0.dp else itemWidth,
-                    animationSpec = tween(320, easing = NexMotionEasing),
-                    label = "navItemWidth",
-                )
-                val alpha by animateFloatAsState(
-                    targetValue = if (tab == Tab.Logs && !logsEnabled) 0f else 1f,
-                    animationSpec = tween(220, easing = NexMotionEasing),
-                    label = "navItemAlpha",
-                )
-                Column(
-                    modifier = Modifier
-                        .width(width)
-                        .alpha(alpha)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            animateColorAsState(
-                                if (selected) NexColors.SurfaceVariant else Color.Transparent,
-                                tween(200, easing = NexMotionEasing), label = "navSel",
+        Tab.entries.forEach { tab ->
+            key(tab) {
+                val isLogs = tab == Tab.Logs
+                // Row weights must be positive. At zero, remove the entire
+                // Logs slot, including its gap and semantics.
+                if (!isLogs || logsProgress > 0f) {
+                    if (tab != Tab.Home) {
+                        Spacer(Modifier.width(if (isLogs) spacing * logsProgress else spacing))
+                    }
+                    val selected = tab == current && !editing
+                    val interactive = !isLogs || (logsEnabled && logsProgress == 1f)
+                    Column(
+                        modifier = Modifier
+                            .weight(if (isLogs) logsProgress else 1f)
+                            .alpha(if (isLogs) logsProgress else 1f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(
+                                animateColorAsState(
+                                    if (selected) NexColors.SurfaceVariant else Color.Transparent,
+                                    tween(200, easing = NexMotionEasing), label = "navSel",
+                                ).value,
+                            )
+                            .then(
+                                if (interactive) Modifier.motionClickable { onSelect(tab) }
+                                else Modifier.clearAndSetSemantics {},
+                            )
+                            .padding(vertical = 8.dp)
+                            // Clip the entering/exiting slot instead of shrinking
+                            // its icon or changing its text height during motion.
+                            .then(if (isLogs) Modifier.wrapContentWidth(unbounded = true) else Modifier),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            painterResource(tab.icon), tab.label,
+                            tint = animateColorAsState(
+                                if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
+                                tween(200, easing = NexMotionEasing), label = "navIcon",
                             ).value,
+                            modifier = Modifier.size(23.dp),
                         )
-                        .motionClickable { onSelect(tab) }
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(
-                        painterResource(tab.icon), tab.label,
-                        tint = animateColorAsState(
-                            if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
-                            tween(200, easing = NexMotionEasing), label = "navIcon",
-                        ).value,
-                        modifier = Modifier.size(23.dp),
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        tab.label, fontSize = 11.sp, maxLines = 1,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
-                    )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            tab.label, fontSize = 11.sp, maxLines = 1,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
+                        )
+                    }
                 }
             }
         }
