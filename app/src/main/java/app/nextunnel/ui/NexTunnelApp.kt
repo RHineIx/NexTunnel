@@ -15,6 +15,9 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -1352,9 +1355,18 @@ private fun SettingsScreen(
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
             ToggleRow("Logs", logsEnabled) { onLogsEnabled(it) }
-            val batteryExempt = remember {
-                val pm = context.getSystemService(android.os.PowerManager::class.java)
-                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            var batteryExempt by remember { mutableStateOf(false) }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        val pm = context.getSystemService(android.os.PowerManager::class.java)
+                        batteryExempt =
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
             ToggleRow("Ignore battery optimizations", batteryExempt) {
                 if (!batteryExempt) {
@@ -1589,13 +1601,20 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
             .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
-        Tab.entries.filter { logsEnabled || it != Tab.Logs }.forEach { tab ->
+        Tab.entries.forEach { tab ->
+          AnimatedVisibility(
+            visible = logsEnabled || tab != Tab.Logs,
+            enter = expandHorizontally(tween(320, easing = NexMotionEasing)) +
+                fadeIn(tween(220, easing = NexMotionEasing)),
+            exit = shrinkHorizontally(tween(280, easing = NexMotionEasing)) +
+                fadeOut(tween(160, easing = NexMotionEasing)),
+          ) {
             val selected = tab == current && !editing
             Column(
                 modifier = Modifier
-                    .weight(1f)
+                    .width(84.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         animateColorAsState(
@@ -1622,6 +1641,7 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                     color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
                 )
             }
+          }
         }
     }
 }
