@@ -170,6 +170,10 @@ fun NexTunnelApp() {
     var editingConfig by remember { mutableStateOf<TunnelConfig?>(null) }
     val connected by TunnelState.connected.collectAsState()
     val connecting by TunnelState.connecting.collectAsState()
+    var logsEnabled by remember {
+        mutableStateOf(Settings.getBool(context, "logsEnabled", false))
+            .also { TunnelState.logsEnabled = it.value }
+    }
 
     val configs = remember {
         mutableStateListOf<TunnelConfig>().apply { addAll(ConfigStore.load(context)) }
@@ -353,6 +357,16 @@ fun NexTunnelApp() {
                                 dynamicColors = it
                                 Settings.putBool(context, "dynamicColors", it)
                             },
+                            logsEnabled = logsEnabled,
+                            onLogsEnabled = {
+                                logsEnabled = it
+                                Settings.putBool(context, "logsEnabled", it)
+                                TunnelState.logsEnabled = it
+                                if (!it) {
+                                    TunnelState.clearLogs()
+                                    if (tab == Tab.Logs) tab = Tab.Home
+                                }
+                            },
                             configs = configs,
                             onImport = { imported ->
                                 imported.forEach { cfg ->
@@ -387,7 +401,7 @@ fun NexTunnelApp() {
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    BottomNav(current = tab, editing = editing) {
+                    BottomNav(current = tab, editing = editing, logsEnabled = logsEnabled) {
                         dismissInput()
                         tab = it
                         editing = false
@@ -1138,8 +1152,6 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 },
             )
             Spacer(Modifier.height(10.dp))
-            DiagnosticsCard()
-            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Debug logs", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -1243,6 +1255,8 @@ private fun SettingsScreen(
     dynamicColors: Boolean,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColors: (Boolean) -> Unit,
+    logsEnabled: Boolean,
+    onLogsEnabled: (Boolean) -> Unit,
     configs: List<TunnelConfig>,
     onImport: (List<TunnelConfig>) -> Unit,
 ) {
@@ -1337,6 +1351,7 @@ private fun SettingsScreen(
             ToggleRow("Start after device reboot", startOnBoot) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
+            ToggleRow("Logs", logsEnabled) { onLogsEnabled(it) }
             val batteryExempt = remember {
                 val pm = context.getSystemService(android.os.PowerManager::class.java)
                 pm?.isIgnoringBatteryOptimizations(context.packageName) == true
@@ -1565,95 +1580,8 @@ private fun ThemeOption(
     }
 }
 
-fun formatSpeed(bps: Long): String {
-    val mbps = bps * 8 / 1_000_000.0
-    return if (mbps >= 1) "%.1f Mbps".format(mbps)
-    else "%.0f Kbps".format(bps * 8 / 1_000.0)
-}
-
-fun formatBytes(bytes: Long): String = when {
-    bytes >= 1_000_000_000 -> "%.2f GB".format(bytes / 1e9)
-    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
-    bytes >= 1_000 -> "%.1f KB".format(bytes / 1e3)
-    else -> "$bytes B"
-}
-
 @Composable
-private fun DiagnosticsCard() {
-    val connected by TunnelState.connected.collectAsState()
-    val downBps by TunnelState.downBps.collectAsState()
-    val upBps by TunnelState.upBps.collectAsState()
-    val downTotal by TunnelState.downTotal.collectAsState()
-    val upTotal by TunnelState.upTotal.collectAsState()
-    val sessionStart by TunnelState.sessionStartMs.collectAsState()
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(connected) {
-        while (connected) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(1000)
-        }
-    }
-    val session = if (connected && sessionStart > 0) {
-        val sec = ((now - sessionStart) / 1000).coerceAtLeast(0)
-        "%02d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
-    } else "00:00:00"
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(NexColors.Surface)
-            .animateContentSize(tween(200, easing = NexMotionEasing))
-            .padding(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        animateColorAsState(
-                            if (connected) NexColors.Teal else NexColors.TextSecondary,
-                            tween(350), label = "diagDot",
-                        ).value,
-                    ),
-            )
-            Spacer(Modifier.size(9.dp))
-            Text("Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text(session, fontSize = 11.sp, color = NexColors.TextSecondary)
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexColors.SurfaceVariant)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Text("↓ Download", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Spacer(Modifier.height(2.dp))
-                Text(formatSpeed(downBps), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = NexColors.Teal)
-                Text("Total ${formatBytes(downTotal)}", fontSize = 11.sp, color = NexColors.TextSecondary)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexColors.SurfaceVariant)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Text("↑ Upload", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Spacer(Modifier.height(2.dp))
-                Text(formatSpeed(upBps), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = NexColors.AccentSoft)
-                Text("Total ${formatBytes(upTotal)}", fontSize = 11.sp, color = NexColors.TextSecondary)
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
+private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1663,7 +1591,7 @@ private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
             .padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Tab.entries.forEach { tab ->
+        Tab.entries.filter { logsEnabled || it != Tab.Logs }.forEach { tab ->
             val selected = tab == current && !editing
             Column(
                 modifier = Modifier

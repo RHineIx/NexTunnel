@@ -21,14 +21,12 @@ object TunnelState {
     val connecting = MutableStateFlow(false)
     val activeName = MutableStateFlow("")
     val logs = MutableStateFlow<List<LogLine>>(emptyList())
-    // Diagnostics (sampled by the VPN service from TrafficStats).
-    val downBps = MutableStateFlow(0L)
-    val upBps = MutableStateFlow(0L)
-    val downTotal = MutableStateFlow(0L)
-    val upTotal = MutableStateFlow(0L)
-    val sessionStartMs = MutableStateFlow(0L)
+    // Logs are opt-in (Settings, default off) to keep the app light:
+    // when disabled, log() is a no-op and nothing is retained.
+    @Volatile var logsEnabled = false
 
     fun log(level: String, message: String) {
+        if (!logsEnabled) return
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = LogLine(level, time, message)
         logs.update { (it + entry).takeLast(1000) }

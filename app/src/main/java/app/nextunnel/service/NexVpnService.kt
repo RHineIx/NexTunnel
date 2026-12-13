@@ -63,6 +63,7 @@ class NexVpnService : VpnService() {
     }
 
     private fun startTunnel() {
+        TunnelState.logsEnabled = Settings.getBool(this, "logsEnabled", false)
         val configs = ConfigStore.load(this)
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
         val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
@@ -141,39 +142,6 @@ class NexVpnService : VpnService() {
             }.apply { isDaemon = true; start() }
         }
         startReconnectMonitor()
-        startDiagnostics()
-    }
-
-    /**
-     * Samples this uid's TrafficStats (engine children share the uid, so
-     * this is tunnel traffic) every 2s: live speed + totals for the
-     * Diagnostics card on the Logs screen.
-     */
-    private fun startDiagnostics() {
-        val generation = monitorGeneration
-        TunnelState.sessionStartMs.value = System.currentTimeMillis()
-        Thread {
-            val uid = android.os.Process.myUid()
-            var lastRx = android.net.TrafficStats.getUidRxBytes(uid)
-            var lastTx = android.net.TrafficStats.getUidTxBytes(uid)
-            val baseRx = lastRx
-            val baseTx = lastTx
-            while (!userStopped && generation == monitorGeneration &&
-                TunnelState.connected.value
-            ) {
-                Thread.sleep(2000)
-                val rx = android.net.TrafficStats.getUidRxBytes(uid)
-                val tx = android.net.TrafficStats.getUidTxBytes(uid)
-                if (rx < 0 || tx < 0) continue
-                TunnelState.downBps.value = ((rx - lastRx) / 2).coerceAtLeast(0)
-                TunnelState.upBps.value = ((tx - lastTx) / 2).coerceAtLeast(0)
-                TunnelState.downTotal.value = (rx - baseRx).coerceAtLeast(0)
-                TunnelState.upTotal.value = (tx - baseTx).coerceAtLeast(0)
-                lastRx = rx; lastTx = tx
-            }
-            TunnelState.downBps.value = 0
-            TunnelState.upBps.value = 0
-        }.apply { isDaemon = true; start() }
     }
 
     /**
@@ -273,7 +241,6 @@ class NexVpnService : VpnService() {
         TunnelState.connecting.value = false
         TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
         startReconnectMonitor()
-        startDiagnostics()
         return true
     }
 
