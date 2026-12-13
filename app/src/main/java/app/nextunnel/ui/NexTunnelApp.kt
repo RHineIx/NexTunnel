@@ -933,7 +933,7 @@ private fun ConfigsScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text(link, fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace)
+                    Text(link.take(64) + "…", fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 2)
                 }
             },
             confirmButton = {

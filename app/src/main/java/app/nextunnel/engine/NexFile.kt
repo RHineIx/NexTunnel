@@ -21,6 +21,45 @@ object NexFile {
 
     private val MAGIC = byteArrayOf('N'.code.toByte(), 'E'.code.toByte(), 'X'.code.toByte(), '1'.code.toByte())
 
+    /** Strip empty/default fields so links and QR codes stay short. */
+    private fun compact(o: JSONObject): JSONObject {
+        val defaults = mapOf<String, Any>(
+            "pingMs" to 0, "uuid" to "", "password" to "", "username" to "",
+            "privateKey" to "", "network" to "tcp", "sni" to "", "host" to "",
+            "path" to "", "serviceName" to "", "flow" to "",
+            "fingerprint" to "chrome", "publicKey" to "", "shortId" to "",
+            "spiderX" to "", "alterId" to 0, "method" to "aes-256-gcm",
+            "encryption" to "none", "injectMode" to "direct", "payload" to "",
+            "proxyHost" to "", "proxyPort" to 0, "dnsttDomain" to "",
+            "dnsttPubKey" to "", "dnsServer" to "8.8.8.8:53",
+            "allowInsecure" to false, "alpn" to "h2,http/1.1",
+            "headerType" to "none", "muxEnabled" to false,
+            "bufferSize" to 32768, "injectPort" to 0,
+            "locked" to false, "expiresAt" to 0,
+        )
+        val out = JSONObject()
+        o.keys().forEach { k ->
+            val v = o.get(k)
+            val d = defaults[k]
+            val isDefault = d != null && when {
+                v is Number && d is Number -> v.toLong() == d.toLong()
+                else -> v == d
+            }
+            if (!isDefault) out.put(k, v)
+        }
+        return out
+    }
+
+    private fun gzip(data: ByteArray): ByteArray {
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bos).use { it.write(data) }
+        return bos.toByteArray()
+    }
+
+    private fun gunzip(data: ByteArray): ByteArray = runCatching {
+        java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(data)).use { it.readBytes() }
+    }.getOrDefault(data)
+
     fun isNexFile(bytes: ByteArray): Boolean =
         bytes.size > 6 && MAGIC.indices.all { bytes[it] == MAGIC[it] }
 
@@ -31,8 +70,10 @@ object NexFile {
             .put("locked", locked)
             .put("expiresAt", expiresAt)
             .toString().toByteArray(Charsets.UTF_8)
-        val payload = ConfigStore.toJson(config.copy(locked = locked, expiresAt = expiresAt))
-            .toString().toByteArray(Charsets.UTF_8)
+        val payload = gzip(
+            compact(ConfigStore.toJson(config.copy(locked = locked, expiresAt = expiresAt)))
+                .toString().toByteArray(Charsets.UTF_8),
+        )
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
@@ -50,8 +91,8 @@ object NexFile {
             .put("locked", false).put("expiresAt", 0L)
             .toString().toByteArray(Charsets.UTF_8)
         val arr = org.json.JSONArray()
-        configs.forEach { arr.put(ConfigStore.toJson(it)) }
-        val payload = arr.toString().toByteArray(Charsets.UTF_8)
+        configs.forEach { arr.put(compact(ConfigStore.toJson(it))) }
+        val payload = gzip(arr.toString().toByteArray(Charsets.UTF_8))
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
@@ -72,7 +113,7 @@ object NexFile {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
             cipher.updateAAD(header)
-            val arr = org.json.JSONArray(String(cipher.doFinal(ct), Charsets.UTF_8))
+            val arr = org.json.JSONArray(String(gunzip(cipher.doFinal(ct)), Charsets.UTF_8))
             (0 until arr.length()).map { i ->
                 ConfigStore.fromJson(arr.getJSONObject(i))
                     .copy(id = System.currentTimeMillis() + i)
@@ -105,7 +146,7 @@ object NexFile {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
         cipher.updateAAD(header)
-        val payload = cipher.doFinal(ct)
+        val payload = gunzip(cipher.doFinal(ct))
         val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)))
         val h = JSONObject(String(header, Charsets.UTF_8))
         cfg.copy(
