@@ -1250,6 +1250,7 @@ private fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var autoReconnect by remember { mutableStateOf(Settings.getBool(context, "autoReconnect", true)) }
     var checkUdp by remember { mutableStateOf(Settings.getBool(context, "checkUdp", true)) }
+    var killSwitch by remember { mutableStateOf(Settings.getBool(context, "killSwitch", false)) }
     var lanSharing by remember { mutableStateOf(Settings.getBool(context, "lanSharing", false)) }
     var perApp by remember { mutableStateOf(Settings.getBool(context, "perApp", false)) }
     var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
@@ -1317,6 +1318,9 @@ private fun SettingsScreen(
             }, KeyboardType.Number)
             ToggleRow("Auto reconnect", autoReconnect) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
+            }
+            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch) {
+                killSwitch = it; Settings.putBool(context, "killSwitch", it)
             }
             ToggleRow("Check UDP after connect", checkUdp) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)

@@ -197,6 +197,31 @@ class NexVpnService : VpnService() {
                     continue
                 }
                 // A tunnel process died mid-session.
+                if (Settings.getBool(this, "killSwitch", false) && tunInterface != null) {
+                    // Kill switch: keep the TUN up so traffic is blocked
+                    // (blackholed) instead of leaking onto the direct
+                    // connection, and keep retrying the engines on the
+                    // same TUN until the user disconnects manually.
+                    reconnecting = true
+                    TunnelState.connected.value = false
+                    TunnelState.connecting.value = true
+                    TunnelState.log("ERROR", "Tunnel dropped — kill switch blocking traffic, reconnecting…")
+                    EngineManager.stopAll()
+                    var attempt = 0
+                    while (!userStopped && generation == monitorGeneration) {
+                        attempt++
+                        Thread.sleep(minOf(2000L * attempt, 30_000L))
+                        if (userStopped || generation != monitorGeneration) break
+                        if (restartEnginesOnTun()) {
+                            TunnelState.log("INFO", "Kill switch: tunnel restored (attempt $attempt)")
+                            break
+                        }
+                        TunnelState.log("WARN", "Kill switch: reconnect attempt $attempt failed, traffic still blocked")
+                        EngineManager.stopAll()
+                    }
+                    reconnecting = false
+                    break // restartEnginesOnTun spawns a fresh monitor
+                }
                 if (!Settings.getBool(this, "autoReconnect", true)) {
                     TunnelState.log("ERROR", "Tunnel process died — disconnecting (auto-reconnect is off)")
                     stopTunnel()
@@ -220,6 +245,34 @@ class NexVpnService : VpnService() {
                 break // startTunnel spawns a fresh monitor
             }
         }.apply { isDaemon = true; start() }
+    }
+
+    /**
+     * Restart core engine + hev on the existing TUN interface (kill
+     * switch path): the TUN never closes, so no traffic can leak while
+     * the engines come back.
+     */
+    private fun restartEnginesOnTun(): Boolean {
+        val pfd = tunInterface ?: return false
+        val configs = ConfigStore.load(this)
+        val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
+        val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+            ?: return false
+        val socksPort = Settings.getInt(this, "localPort", 10808)
+        if (!EngineManager.startEngine(
+                this, config, socksPort,
+                Settings.getBool(this, "lanSharing", false),
+                Settings.getString(this, "dns1", "1.1.1.1"),
+                Settings.getString(this, "dns2", "9.9.9.9"),
+            )
+        ) return false
+        if (!EngineManager.startTun2Socks(this, pfd, socksPort)) return false
+        TunnelState.connected.value = true
+        TunnelState.connecting.value = false
+        TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
+        startReconnectMonitor()
+        startDiagnostics()
+        return true
     }
 
     private fun stopTunnel() {
