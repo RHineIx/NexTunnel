@@ -52,8 +52,9 @@ import java.util.UUID
  * Full config editor (DarkTunnel-style customization):
  * every protocol field is editable, TLS can be disabled (security none ->
  * legacy core), Reality/TLS run on the modern core, SSH inject + DNSTT
- * fields included, plus raw Xray JSON override and JSON export.
+ * fields included, plus .nex export (lock/expiry).
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun EditConfigScreen(
     initial: TunnelConfig?,
@@ -98,7 +99,6 @@ fun EditConfigScreen(
     var alpn by remember { mutableStateOf(initial?.alpn ?: "h2,http/1.1") }
     var headerType by remember { mutableStateOf(initial?.headerType ?: "none") }
     var muxEnabled by remember { mutableStateOf(initial?.muxEnabled ?: false) }
-    var rawJson by remember { mutableStateOf(initial?.rawJson ?: "") }
     var error by remember { mutableStateOf("") }
 
     val isSsh = protocol == Protocol.SSH || protocol == Protocol.SSH_DNSTT
@@ -133,16 +133,10 @@ fun EditConfigScreen(
             allowInsecure = allowInsecure, alpn = alpn.trim(), headerType = headerType,
             muxEnabled = muxEnabled, bufferSize = bufferSize.toIntOrNull() ?: 32768,
             injectPort = injectPort.toIntOrNull() ?: 0,
-            rawJson = rawJson.trim(),
         )
     }
 
     fun validate(): String {
-        if (rawJson.isNotBlank()) {
-            return try {
-                org.json.JSONObject(rawJson); ""
-            } catch (e: Exception) { "Raw JSON is not valid JSON." }
-        }
         if (server.isBlank()) return "Server is required."
         val p = port.toIntOrNull()
         if (p == null || p !in 1..65535) return "Port must be 1–65535."
@@ -167,17 +161,43 @@ fun EditConfigScreen(
         return ""
     }
 
-    val exportJsonLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
+    var nexLocked by remember { mutableStateOf(false) }
+    var nexExpiry by remember { mutableStateOf("") } // yyyy-MM-dd, blank = never
+    var showDatePicker by remember { mutableStateOf(false) }
+    fun nexExpiresAt(): Long = runCatching {
+        if (nexExpiry.isBlank()) 0L
+        else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .parse(nexExpiry.trim())!!.time + 86_399_999L
+    }.getOrDefault(0L)
+    val exportNexLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
         if (uri != null) {
-            val cfg = build()
-            val json = if (isSsh) ConfigBuilder.sshJson(cfg, Settings.getInt(context, "localPort", 10808), false)
-            else ConfigBuilder.xrayJson(cfg, Settings.getInt(context, "localPort", 10808), false)
+            val bytes = app.nextunnel.engine.NexFile.export(build(), nexLocked, nexExpiresAt())
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             }
         }
+    }
+    if (showDatePicker) {
+        val dateState = androidx.compose.material3.rememberDatePickerState()
+        androidx.compose.material3.DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    dateState.selectedDateMillis?.let { ms ->
+                        nexExpiry = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                            .format(java.util.Date(ms))
+                    }
+                    showDatePicker = false
+                }) { Text("OK", color = NexColors.AccentSoft) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", color = NexColors.TextSecondary)
+                }
+            },
+        ) { androidx.compose.material3.DatePicker(state = dateState) }
     }
 
     GlassScrollPage(
@@ -356,16 +376,76 @@ fun EditConfigScreen(
             }
         }
 
-        SectionCard("Advanced") {
-            NexField(
-                "RAW XRAY JSON (OPTIONAL — OVERRIDES EVERYTHING)",
-                rawJson, { rawJson = it }, singleLine = false,
-            )
-            Spacer(Modifier.height(12.dp))
+        SectionCard("Export (.nex)") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_lock), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Lock config", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Hide server details after import",
+                        fontSize = 12.sp, color = NexColors.TextSecondary,
+                    )
+                }
+                NexSwitch(nexLocked) { nexLocked = it }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_calendar), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Expiry date", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (nexExpiry.isBlank()) "Never expires" else "Expires $nexExpiry",
+                        fontSize = 12.sp, color = NexColors.TextSecondary,
+                    )
+                }
+                NexSwitch(nexExpiry.isNotBlank()) { on ->
+                    if (on) showDatePicker = true else nexExpiry = ""
+                }
+            }
+            if (nexExpiry.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(NexColors.SurfaceVariant)
+                        .motionClickable { showDatePicker = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        nexExpiry, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("Change", fontSize = 13.sp, color = NexColors.AccentSoft)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_file_export, "Export JSON file") {
-                        exportJsonLauncher.launch("${name.ifBlank { "nextunnel-config" }}.json")
+                    SecondaryButton(R.drawable.ic_tabler_file_export, "Export .nex") {
+                        error = validate()
+                        if (error.isBlank())
+                            exportNexLauncher.launch("${name.ifBlank { "nextunnel-config" }}.nex")
+                    }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                    SecondaryButton(R.drawable.ic_tabler_link, "Copy link") {
+                        error = validate()
+                        if (error.isBlank()) {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(
+                                app.nextunnel.engine.NexFile.toLink(build(), nexLocked, nexExpiresAt()),
+                            ))
+                        }
                     }
                 }
             }

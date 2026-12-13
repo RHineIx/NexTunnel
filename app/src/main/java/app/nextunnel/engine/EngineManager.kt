@@ -21,14 +21,12 @@ object TunnelState {
     val connecting = MutableStateFlow(false)
     val activeName = MutableStateFlow("")
     val logs = MutableStateFlow<List<LogLine>>(emptyList())
-    // Diagnostics (sampled by the VPN service from TrafficStats).
-    val downBps = MutableStateFlow(0L)
-    val upBps = MutableStateFlow(0L)
-    val downTotal = MutableStateFlow(0L)
-    val upTotal = MutableStateFlow(0L)
-    val sessionStartMs = MutableStateFlow(0L)
+    // Logs are opt-in (Settings, default off) to keep the app light:
+    // when disabled, log() is a no-op and nothing is retained.
+    @Volatile var logsEnabled = false
 
     fun log(level: String, message: String) {
+        if (!logsEnabled) return
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = LogLine(level, time, message)
         logs.update { (it + entry).takeLast(1000) }
@@ -39,7 +37,7 @@ object TunnelState {
 
 object EngineManager {
     private var engineProcess: Process? = null
-    private var tunProcess: Process? = null
+    private val tproxy = hev.htproxy.TProxyService()
     private var dnsttProcess: Process? = null
 
     fun nativeLib(ctx: Context, name: String): File =
@@ -74,6 +72,13 @@ object EngineManager {
             engineProcess = p
             Thread {
               try {
+                // Collapse repeated engine lines (e.g. hundreds of
+                // "network is unreachable" per second while mobile data
+                // is off): same normalized line within 5s is counted,
+                // then summarized once.
+                var lastKey = ""
+                var lastAt = 0L
+                var suppressed = 0
                 p.inputStream.bufferedReader().forEachLine { line ->
                     val level = when {
                         line.contains("ERROR", true) || line.contains("failed", true) -> "ERROR"
@@ -81,7 +86,24 @@ object EngineManager {
                         line.contains("DEBUG", true) -> "DEBUG"
                         else -> "INFO"
                     }
-                    TunnelState.log(level, line)
+                    val key = line.replace(Regex("\\[[0-9]+]"), "")
+                        .replace(Regex("^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} "), "")
+                    val now = System.currentTimeMillis()
+                    if (key == lastKey && now - lastAt < 5000) {
+                        suppressed++
+                        lastAt = now
+                    } else {
+                        if (suppressed > 0) {
+                            TunnelState.log("WARN", "… previous engine line repeated $suppressed more time(s)")
+                            suppressed = 0
+                        }
+                        lastKey = key
+                        lastAt = now
+                        TunnelState.log(level, line)
+                    }
+                }
+                if (suppressed > 0) {
+                    TunnelState.log("WARN", "… previous engine line repeated $suppressed more time(s)")
                 }
               } catch (e: Exception) {
                 // Stream closed because the process was destroyed: normal.
@@ -119,82 +141,53 @@ object EngineManager {
     }
 
     /**
-     * Starts tun2socks bridging the TUN interface to the local SOCKS
-     * inbound. Android closes inherited fds in child processes, so the
-     * TUN fd is sent to our wrapper over a Unix socket (SCM_RIGHTS).
+     * Starts hev-socks5-tunnel bridging the TUN interface to the local
+     * SOCKS inbound. It runs in-process via JNI (no child process), so
+     * the TUN fd is handed over directly. hev is a lightweight C
+     * lwIP stack built for throughput; it replaces the Go/gVisor
+     * tun2socks that capped speed.
      */
     fun startTun2Socks(
         ctx: Context,
         tunPfd: android.os.ParcelFileDescriptor,
         socksPort: Int,
     ): Boolean {
-        val bin = nativeLib(ctx, "libnextun2socks.so")
-        if (!bin.exists()) {
-            TunnelState.log("ERROR", "tun2socks binary missing")
-            return false
-        }
-        val sockFile = File(ctx.filesDir, "tun2socks.sock")
-        sockFile.delete()
         return try {
-            val pb = ProcessBuilder(
-                bin.absolutePath,
-                "--proxy", "socks5://127.0.0.1:$socksPort",
-                "--mtu", "1500",
-                "--sock", sockFile.absolutePath,
+            val config = File(ctx.filesDir, "hev-tunnel.yml")
+            config.writeText(
+                """
+                tunnel:
+                  mtu: 1500
+                  ipv4: 172.19.0.1
+                  icmp: 'reply'
+                socks5:
+                  port: $socksPort
+                  address: 127.0.0.1
+                  udp: 'udp'
+                misc:
+                  tcp-buffer-size: 65536
+                  udp-recv-buffer-size: 1048576
+                  connect-timeout: 10000
+                  tcp-read-write-timeout: 300000
+                  udp-read-write-timeout: 60000
+                  log-level: warn
+                  limit-nofile: 65535
+                """.trimIndent(),
             )
-            pb.redirectErrorStream(true)
-            pb.environment()["HOME"] = ctx.filesDir.absolutePath
-            val p = pb.start()
-            tunProcess = p
-            Thread {
-                runCatching {
-                    p.inputStream.bufferedReader().forEachLine { line ->
-                        val level = if (line.contains("fatal", true) ||
-                            line.contains("error", true)
-                        ) "ERROR" else "INFO"
-                        TunnelState.log(level, "[tun2socks] $line")
-                    }
-                }
-                val code = runCatching { p.waitFor() }.getOrDefault(-1)
-                if (tunProcess === p && TunnelState.connected.value) {
-                    // Died mid-session: without this the VPN looks connected
-                    // while all traffic blackholes. The service watchdog
-                    // reacts (reconnect or clean disconnect).
-                    TunnelState.log("ERROR", "tun2socks exited unexpectedly (code $code)")
-                }
-            }.apply { isDaemon = true; start() }
-
-            // Wait for the wrapper's Unix socket, then send the TUN fd.
-            val deadline = System.currentTimeMillis() + 5000
-            while (!sockFile.exists() && p.alive() &&
-                System.currentTimeMillis() < deadline
-            ) {
-                Thread.sleep(50)
-            }
-            if (!p.alive() || !sockFile.exists()) {
-                TunnelState.log("ERROR", "tun2socks wrapper did not start (see logs above)")
+            val ok = tproxy.TProxyStartService(config.absolutePath, tunPfd.fd)
+            if (!ok) {
+                TunnelState.log("ERROR", "hev-socks5-tunnel failed to start")
                 return false
             }
-            android.net.LocalSocket().use { socket ->
-                socket.connect(
-                    android.net.LocalSocketAddress(
-                        sockFile.absolutePath,
-                        android.net.LocalSocketAddress.Namespace.FILESYSTEM,
-                    ),
-                )
-                socket.setFileDescriptorsForSend(arrayOf(tunPfd.fileDescriptor))
-                socket.outputStream.write(0)
-                socket.outputStream.flush()
-            }
-            Thread.sleep(600)
-            if (!p.alive()) {
-                TunnelState.log("ERROR", "tun2socks exited immediately (see logs above)")
+            Thread.sleep(300)
+            if (!tproxy.TProxyIsRunning()) {
+                TunnelState.log("ERROR", "hev-socks5-tunnel exited immediately")
                 return false
             }
-            TunnelState.log("INFO", "tun2socks started (TUN fd sent → 127.0.0.1:$socksPort)")
+            TunnelState.log("INFO", "hev-socks5-tunnel started (TUN fd → 127.0.0.1:$socksPort)")
             true
         } catch (e: Exception) {
-            TunnelState.log("ERROR", "tun2socks start failed: ${e.message}")
+            TunnelState.log("ERROR", "hev-socks5-tunnel start failed: ${e.message}")
             false
         }
     }
@@ -238,7 +231,7 @@ object EngineManager {
 
     fun isEngineAlive(): Boolean = engineProcess?.alive() == true
 
-    fun isTunAlive(): Boolean = tunProcess?.alive() == true
+    fun isTunAlive(): Boolean = runCatching { tproxy.TProxyIsRunning() }.getOrDefault(false)
 
     /** Real UDP test: SOCKS5 UDP ASSOCIATE + DNS query to 1.1.1.1 through the tunnel. */
     fun checkUdp(socksPort: Int): Boolean {
@@ -285,10 +278,9 @@ object EngineManager {
         // Null the references before destroying so the reader threads can
         // tell an intentional stop from an unexpected exit.
         val dnstt = dnsttProcess; dnsttProcess = null
-        val tun = tunProcess; tunProcess = null
         val engine = engineProcess; engineProcess = null
+        runCatching { tproxy.TProxyStopService() }
         dnstt?.let { runCatching { it.destroy() } }
-        tun?.let { runCatching { it.destroy() } }
         engine?.let { runCatching { it.destroy() } }
     }
 }

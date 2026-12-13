@@ -15,6 +15,9 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -53,6 +56,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,6 +94,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -98,6 +103,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -170,6 +176,10 @@ fun NexTunnelApp() {
     var editingConfig by remember { mutableStateOf<TunnelConfig?>(null) }
     val connected by TunnelState.connected.collectAsState()
     val connecting by TunnelState.connecting.collectAsState()
+    var logsEnabled by remember {
+        mutableStateOf(Settings.getBool(context, "logsEnabled", false))
+            .also { TunnelState.logsEnabled = it.value }
+    }
 
     val configs = remember {
         mutableStateListOf<TunnelConfig>().apply { addAll(ConfigStore.load(context)) }
@@ -179,6 +189,34 @@ fun NexTunnelApp() {
     }
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     fun persist() = ConfigStore.save(context, configs.toList())
+
+    // Import from an opened .nex file or nex:// link.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val activity = context as? android.app.Activity ?: return@LaunchedEffect
+        val uri = activity.intent?.data ?: return@LaunchedEffect
+        activity.intent.data = null
+        val imported = withContext(Dispatchers.IO) {
+            runCatching {
+                if (uri.scheme == "nex") {
+                    listOfNotNull(app.nextunnel.engine.NexFile.fromLink(uri.toString()))
+                } else {
+                    val bytes = context.contentResolver.openInputStream(uri)?.readBytes()
+                        ?: ByteArray(0)
+                    if (app.nextunnel.engine.NexFile.isNexFile(bytes))
+                        app.nextunnel.engine.NexFile.importAll(bytes)
+                    else parseImportText(String(bytes, Charsets.UTF_8))
+                }
+            }.getOrDefault(emptyList())
+        }
+        if (imported.isNotEmpty()) {
+            configs.addAll(imported)
+            persist()
+            selectedId = imported.first().id
+            Settings.putLong(context, "selectedId", imported.first().id)
+            tab = Tab.Configs
+            TunnelState.log("INFO", "Imported ${imported.size} config(s)")
+        }
+    }
     fun select(config: TunnelConfig) {
         selectedId = config.id
         Settings.putLong(context, "selectedId", config.id)
@@ -200,6 +238,10 @@ fun NexTunnelApp() {
         }
         if (selected == null) {
             tab = Tab.Configs
+            return
+        }
+        if (selected.expired) {
+            TunnelState.log("ERROR", "Config expired: ${selected.name}")
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -228,6 +270,15 @@ fun NexTunnelApp() {
         ThemeMode.Dark -> true
     }
     remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = (view.context as? android.app.Activity)?.window
+        if (window != null) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
     val logs by TunnelState.logs.collectAsState()
 
     val inputFocus = remember { InputFocusState() }
@@ -353,6 +404,16 @@ fun NexTunnelApp() {
                                 dynamicColors = it
                                 Settings.putBool(context, "dynamicColors", it)
                             },
+                            logsEnabled = logsEnabled,
+                            onLogsEnabled = {
+                                logsEnabled = it
+                                Settings.putBool(context, "logsEnabled", it)
+                                TunnelState.logsEnabled = it
+                                if (!it) {
+                                    TunnelState.clearLogs()
+                                    if (tab == Tab.Logs) tab = Tab.Home
+                                }
+                            },
                             configs = configs,
                             onImport = { imported ->
                                 imported.forEach { cfg ->
@@ -387,7 +448,7 @@ fun NexTunnelApp() {
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    BottomNav(current = tab, editing = editing) {
+                    BottomNav(current = tab, editing = editing, logsEnabled = logsEnabled) {
                         dismissInput()
                         tab = it
                         editing = false
@@ -741,12 +802,14 @@ private fun ConfigsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val text = withContext(Dispatchers.IO) {
+                val bytes = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                    }.getOrDefault("")
+                        context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
+                    }.getOrDefault(ByteArray(0))
                 }
-                val parsed = parseImportText(text)
+                val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
+                    app.nextunnel.engine.NexFile.importAll(bytes)
+                } else parseImportText(String(bytes, Charsets.UTF_8))
                 if (parsed.isNotEmpty()) onImport(parsed)
                 else TunnelState.log("ERROR", "File import: no valid config found")
             }
@@ -783,7 +846,7 @@ private fun ConfigsScreen(
                 DialogInputScope {
                 Column {
                     Text(
-                        "Paste one or more vless:// vmess:// trojan:// ss:// ssh:// links, one per line.",
+                        "Paste one or more nex:// vless:// vmess:// trojan:// ss:// ssh:// links, one per line.",
                         fontSize = 13.sp, color = NexColors.TextSecondary,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -791,7 +854,7 @@ private fun ConfigsScreen(
                         enabled = importOpen,
                         value = importText,
                         onValueChange = { importText = it; importError = "" },
-                        placeholder = { Text("vless://…", color = NexColors.TextSecondary) },
+                        placeholder = { Text("nex://…", color = NexColors.TextSecondary) },
                         isError = importError.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().height(130.dp).trackInputFocus(),
                         colors = nexTextFieldColors(),
@@ -850,7 +913,7 @@ private fun ConfigsScreen(
     }
 
     NexAnimatedDialog(qrTarget) { target, motion ->
-        val link = remember(target) { LinkParser.toLink(target) }
+        val link = remember(target) { app.nextunnel.engine.NexFile.toLink(target, target.locked, target.expiresAt) }
         val qrBitmap = remember(link) { encodeQr(link) }
         AlertDialog(
             modifier = motion,
@@ -870,7 +933,7 @@ private fun ConfigsScreen(
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text(link, fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace)
+                    Text(link.take(64) + "…", fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 2)
                 }
             },
             confirmButton = {
@@ -948,13 +1011,31 @@ private fun ConfigsScreen(
                     }
                     Spacer(Modifier.size(13.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                config.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) NexColors.AccentSoft else NexColors.TextPrimary,
+                            )
+                            if (config.locked) {
+                                Spacer(Modifier.size(6.dp))
+                                Icon(
+                                    painterResource(R.drawable.ic_tabler_lock), "Locked",
+                                    tint = NexColors.TextSecondary, modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                         Text(
-                            config.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (isSelected) NexColors.AccentSoft else NexColors.TextPrimary,
-                        )
-                        Text(
-                            "${config.endpoint} · ${config.detail}",
-                            fontSize = 12.sp, color = NexColors.TextSecondary,
+                            when {
+                                config.expired -> "Expired"
+                                config.locked && config.expiresAt > 0 ->
+                                    "Locked · expires " + java.text.SimpleDateFormat(
+                                        "yyyy-MM-dd", java.util.Locale.US,
+                                    ).format(java.util.Date(config.expiresAt))
+                                config.locked -> "Locked"
+                                else -> "${config.endpoint} · ${config.detail}"
+                            },
+                            fontSize = 12.sp,
+                            color = if (config.expired) NexColors.Amber else NexColors.TextSecondary,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -972,18 +1053,20 @@ private fun ConfigsScreen(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ActionIcon(R.drawable.ic_tabler_gauge, "Ping") { ping(config) }
-                    ActionIcon(R.drawable.ic_tabler_pencil, "Edit") { onEdit(config) }
-                    ActionIcon(R.drawable.ic_tabler_copy, "Duplicate") {
-                        onImport(listOf(config.copy(
-                            id = System.currentTimeMillis(),
-                            name = config.name + " copy",
-                        )))
+                    if (!config.locked) {
+                        ActionIcon(R.drawable.ic_tabler_pencil, "Edit") { onEdit(config) }
+                        ActionIcon(R.drawable.ic_tabler_copy, "Duplicate") {
+                            onImport(listOf(config.copy(
+                                id = System.currentTimeMillis(),
+                                name = config.name + " copy",
+                            )))
+                        }
+                        ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
+                            clipboard.setText(AnnotatedString(app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt)))
+                            TunnelState.log("INFO", "Link copied: ${config.name}")
+                        }
+                        ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
                     }
-                    ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
-                        clipboard.setText(AnnotatedString(LinkParser.toLink(config)))
-                        TunnelState.log("INFO", "Link copied: ${config.name}")
-                    }
-                    ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
                     Spacer(Modifier.weight(1f))
                     ActionIcon(R.drawable.ic_tabler_trash, "Delete") { deleteTarget = config }
                 }
@@ -1009,32 +1092,15 @@ private fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Uni
     }
 }
 
-/** Parse pasted/file text: links (one per line), NexTunnel backup JSON, or raw Xray JSON. */
+/** Parse pasted text: nex:// links and standard share links, one per line. */
 private fun parseImportText(text: String): List<TunnelConfig> {
     val trimmed = text.trim()
     if (trimmed.isBlank()) return emptyList()
-    if (trimmed.startsWith("[")) {
-        return runCatching {
-            val arr = JSONArray(trimmed)
-            (0 until arr.length()).mapIndexed { i, _ ->
-                ConfigStore.fromJson(arr.getJSONObject(i))
-                    .copy(id = System.currentTimeMillis() + i)
-            }
-        }.getOrDefault(emptyList())
-    }
-    if (trimmed.startsWith("{") && trimmed.contains("outbounds")) {
-        return listOf(
-            TunnelConfig(
-                id = System.currentTimeMillis(),
-                name = "Imported Xray JSON",
-                server = "", port = 443,
-                protocol = Protocol.VLESS, security = Security.TLS,
-                detail = "raw json", rawJson = trimmed,
-            ),
-        )
-    }
-    return trimmed.lines().mapNotNull { LinkParser.parse(it.trim()) }
-        .mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+    return trimmed.lines().mapNotNull { line ->
+        val l = line.trim()
+        if (l.startsWith("nex://")) app.nextunnel.engine.NexFile.fromLink(l)
+        else LinkParser.parse(l)
+    }.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
 }
 
 private fun decodeQr(bitmap: Bitmap): String? {
@@ -1137,8 +1203,6 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     }
                 },
             )
-            Spacer(Modifier.height(10.dp))
-            DiagnosticsCard()
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -1243,6 +1307,8 @@ private fun SettingsScreen(
     dynamicColors: Boolean,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColors: (Boolean) -> Unit,
+    logsEnabled: Boolean,
+    onLogsEnabled: (Boolean) -> Unit,
     configs: List<TunnelConfig>,
     onImport: (List<TunnelConfig>) -> Unit,
 ) {
@@ -1250,6 +1316,7 @@ private fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var autoReconnect by remember { mutableStateOf(Settings.getBool(context, "autoReconnect", true)) }
     var checkUdp by remember { mutableStateOf(Settings.getBool(context, "checkUdp", true)) }
+    var killSwitch by remember { mutableStateOf(Settings.getBool(context, "killSwitch", false)) }
     var lanSharing by remember { mutableStateOf(Settings.getBool(context, "lanSharing", false)) }
     var perApp by remember { mutableStateOf(Settings.getBool(context, "perApp", false)) }
     var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
@@ -1259,13 +1326,11 @@ private fun SettingsScreen(
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
         if (uri != null) runCatching {
-            val arr = JSONArray()
-            configs.forEach { arr.put(ConfigStore.toJson(it)) }
             context.contentResolver.openOutputStream(uri)?.use {
-                it.write(arr.toString(2).toByteArray())
+                it.write(app.nextunnel.engine.NexFile.exportAll(configs))
             }
         }
     }
@@ -1273,12 +1338,14 @@ private fun SettingsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) scope.launch {
-            val text = withContext(Dispatchers.IO) {
+            val bytes = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                }.getOrDefault("")
+                    context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
+                }.getOrDefault(ByteArray(0))
             }
-            val parsed = parseImportText(text)
+            val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes))
+                app.nextunnel.engine.NexFile.importAll(bytes)
+            else parseImportText(String(bytes, Charsets.UTF_8))
             if (parsed.isNotEmpty()) onImport(parsed)
         }
     }
@@ -1318,6 +1385,9 @@ private fun SettingsScreen(
             ToggleRow("Auto reconnect", autoReconnect) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
             }
+            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch) {
+                killSwitch = it; Settings.putBool(context, "killSwitch", it)
+            }
             ToggleRow("Check UDP after connect", checkUdp) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
             }
@@ -1332,6 +1402,32 @@ private fun SettingsScreen(
             }
             ToggleRow("Start after device reboot", startOnBoot) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
+            }
+            ToggleRow("Logs", logsEnabled) { onLogsEnabled(it) }
+            var batteryExempt by remember { mutableStateOf(false) }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        val pm = context.getSystemService(android.os.PowerManager::class.java)
+                        batteryExempt =
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            ToggleRow("Ignore battery optimizations", batteryExempt) {
+                if (!batteryExempt) {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:" + context.packageName),
+                            ),
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -1369,7 +1465,7 @@ private fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
                     SecondaryButton(R.drawable.ic_tabler_upload, "Export configs") {
-                        exportLauncher.launch("nextunnel-backup.json")
+                        exportLauncher.launch("nextunnel-backup.nex")
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
@@ -1381,7 +1477,7 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Version 1.3.4",
+            "Version 1.6.0",
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
@@ -1545,95 +1641,17 @@ private fun ThemeOption(
     }
 }
 
-fun formatSpeed(bps: Long): String {
-    val mbps = bps * 8 / 1_000_000.0
-    return if (mbps >= 1) "%.1f Mbps".format(mbps)
-    else "%.0f Kbps".format(bps * 8 / 1_000.0)
-}
-
-fun formatBytes(bytes: Long): String = when {
-    bytes >= 1_000_000_000 -> "%.2f GB".format(bytes / 1e9)
-    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
-    bytes >= 1_000 -> "%.1f KB".format(bytes / 1e3)
-    else -> "$bytes B"
-}
-
 @Composable
-private fun DiagnosticsCard() {
-    val connected by TunnelState.connected.collectAsState()
-    val downBps by TunnelState.downBps.collectAsState()
-    val upBps by TunnelState.upBps.collectAsState()
-    val downTotal by TunnelState.downTotal.collectAsState()
-    val upTotal by TunnelState.upTotal.collectAsState()
-    val sessionStart by TunnelState.sessionStartMs.collectAsState()
-    var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(connected) {
-        while (connected) {
-            now = System.currentTimeMillis()
-            kotlinx.coroutines.delay(1000)
-        }
-    }
-    val session = if (connected && sessionStart > 0) {
-        val sec = ((now - sessionStart) / 1000).coerceAtLeast(0)
-        "%02d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
-    } else "00:00:00"
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(NexColors.Surface)
-            .animateContentSize(tween(200, easing = NexMotionEasing))
-            .padding(12.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        animateColorAsState(
-                            if (connected) NexColors.Teal else NexColors.TextSecondary,
-                            tween(350), label = "diagDot",
-                        ).value,
-                    ),
-            )
-            Spacer(Modifier.size(9.dp))
-            Text("Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text(session, fontSize = 11.sp, color = NexColors.TextSecondary)
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexColors.SurfaceVariant)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Text("↓ Download", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Spacer(Modifier.height(2.dp))
-                Text(formatSpeed(downBps), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = NexColors.Teal)
-                Text("Total ${formatBytes(downTotal)}", fontSize = 11.sp, color = NexColors.TextSecondary)
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexColors.SurfaceVariant)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Text("↑ Upload", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Spacer(Modifier.height(2.dp))
-                Text(formatSpeed(upBps), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = NexColors.AccentSoft)
-                Text("Total ${formatBytes(upTotal)}", fontSize = 11.sp, color = NexColors.TextSecondary)
-            }
-        }
-    }
-}
+private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
+    // Keep the Haze surface at a fixed size. One progress value drives both
+    // the optional slot and its gap, so Row always distributes the full width.
+    val logsProgress by animateFloatAsState(
+        targetValue = if (logsEnabled) 1f else 0f,
+        animationSpec = tween(320, easing = NexMotionEasing),
+        label = "navLogsProgress",
+    )
+    val spacing = 4.dp
 
-@Composable
-private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1641,38 +1659,55 @@ private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
             .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Tab.entries.forEach { tab ->
-            val selected = tab == current && !editing
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        animateColorAsState(
-                            if (selected) NexColors.SurfaceVariant else Color.Transparent,
-                            tween(200, easing = NexMotionEasing), label = "navSel",
-                        ).value,
-                    )
-                    .motionClickable { onSelect(tab) }
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(
-                    painterResource(tab.icon), tab.label,
-                    tint = animateColorAsState(
-                        if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
-                        tween(200, easing = NexMotionEasing), label = "navIcon",
-                    ).value,
-                    modifier = Modifier.size(23.dp),
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    tab.label, fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
-                )
+            key(tab) {
+                val isLogs = tab == Tab.Logs
+                // Row weights must be positive. At zero, remove the entire
+                // Logs slot, including its gap and semantics.
+                if (!isLogs || logsProgress > 0f) {
+                    if (tab != Tab.Home) {
+                        Spacer(Modifier.width(if (isLogs) spacing * logsProgress else spacing))
+                    }
+                    val selected = tab == current && !editing
+                    val interactive = !isLogs || (logsEnabled && logsProgress == 1f)
+                    Column(
+                        modifier = Modifier
+                            .weight(if (isLogs) logsProgress else 1f)
+                            .alpha(if (isLogs) logsProgress else 1f)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(
+                                animateColorAsState(
+                                    if (selected) NexColors.SurfaceVariant else Color.Transparent,
+                                    tween(200, easing = NexMotionEasing), label = "navSel",
+                                ).value,
+                            )
+                            .then(
+                                if (interactive) Modifier.motionClickable { onSelect(tab) }
+                                else Modifier.clearAndSetSemantics {},
+                            )
+                            .padding(vertical = 8.dp)
+                            // Clip the entering/exiting slot instead of shrinking
+                            // its icon or changing its text height during motion.
+                            .then(if (isLogs) Modifier.wrapContentWidth(unbounded = true) else Modifier),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            painterResource(tab.icon), tab.label,
+                            tint = animateColorAsState(
+                                if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
+                                tween(200, easing = NexMotionEasing), label = "navIcon",
+                            ).value,
+                            modifier = Modifier.size(23.dp),
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            tab.label, fontSize = 11.sp, maxLines = 1,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
+                        )
+                    }
+                }
             }
         }
     }

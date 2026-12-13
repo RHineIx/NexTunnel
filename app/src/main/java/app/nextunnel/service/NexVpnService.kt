@@ -63,11 +63,18 @@ class NexVpnService : VpnService() {
     }
 
     private fun startTunnel() {
+        TunnelState.logsEnabled = Settings.getBool(this, "logsEnabled", false)
         val configs = ConfigStore.load(this)
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
         val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
         if (config == null) {
             TunnelState.log("ERROR", "No config selected")
+            TunnelState.connecting.value = false
+            stopSelf()
+            return
+        }
+        if (config.expired) {
+            TunnelState.log("ERROR", "Config expired: ${config.name}")
             TunnelState.connecting.value = false
             stopSelf()
             return
@@ -141,39 +148,6 @@ class NexVpnService : VpnService() {
             }.apply { isDaemon = true; start() }
         }
         startReconnectMonitor()
-        startDiagnostics()
-    }
-
-    /**
-     * Samples this uid's TrafficStats (engine children share the uid, so
-     * this is tunnel traffic) every 2s: live speed + totals for the
-     * Diagnostics card on the Logs screen.
-     */
-    private fun startDiagnostics() {
-        val generation = monitorGeneration
-        TunnelState.sessionStartMs.value = System.currentTimeMillis()
-        Thread {
-            val uid = android.os.Process.myUid()
-            var lastRx = android.net.TrafficStats.getUidRxBytes(uid)
-            var lastTx = android.net.TrafficStats.getUidTxBytes(uid)
-            val baseRx = lastRx
-            val baseTx = lastTx
-            while (!userStopped && generation == monitorGeneration &&
-                TunnelState.connected.value
-            ) {
-                Thread.sleep(2000)
-                val rx = android.net.TrafficStats.getUidRxBytes(uid)
-                val tx = android.net.TrafficStats.getUidTxBytes(uid)
-                if (rx < 0 || tx < 0) continue
-                TunnelState.downBps.value = ((rx - lastRx) / 2).coerceAtLeast(0)
-                TunnelState.upBps.value = ((tx - lastTx) / 2).coerceAtLeast(0)
-                TunnelState.downTotal.value = (rx - baseRx).coerceAtLeast(0)
-                TunnelState.upTotal.value = (tx - baseTx).coerceAtLeast(0)
-                lastRx = rx; lastTx = tx
-            }
-            TunnelState.downBps.value = 0
-            TunnelState.upBps.value = 0
-        }.apply { isDaemon = true; start() }
     }
 
     /**
@@ -197,6 +171,31 @@ class NexVpnService : VpnService() {
                     continue
                 }
                 // A tunnel process died mid-session.
+                if (Settings.getBool(this, "killSwitch", false) && tunInterface != null) {
+                    // Kill switch: keep the TUN up so traffic is blocked
+                    // (blackholed) instead of leaking onto the direct
+                    // connection, and keep retrying the engines on the
+                    // same TUN until the user disconnects manually.
+                    reconnecting = true
+                    TunnelState.connected.value = false
+                    TunnelState.connecting.value = true
+                    TunnelState.log("ERROR", "Tunnel dropped — kill switch blocking traffic, reconnecting…")
+                    EngineManager.stopAll()
+                    var attempt = 0
+                    while (!userStopped && generation == monitorGeneration) {
+                        attempt++
+                        sleepInterruptible(minOf(2000L * attempt, 30_000L), generation)
+                        if (userStopped || generation != monitorGeneration) break
+                        if (restartEnginesOnTun()) {
+                            TunnelState.log("INFO", "Kill switch: tunnel restored (attempt $attempt)")
+                            break
+                        }
+                        TunnelState.log("WARN", "Kill switch: reconnect attempt $attempt failed, traffic still blocked")
+                        EngineManager.stopAll()
+                    }
+                    reconnecting = false
+                    break // restartEnginesOnTun spawns a fresh monitor
+                }
                 if (!Settings.getBool(this, "autoReconnect", true)) {
                     TunnelState.log("ERROR", "Tunnel process died — disconnecting (auto-reconnect is off)")
                     stopTunnel()
@@ -214,7 +213,7 @@ class NexVpnService : VpnService() {
                 TunnelState.log("WARN", "Tunnel process died — auto-reconnect attempt $attempt/5")
                 TunnelState.connected.value = false
                 stopTunnel()
-                Thread.sleep(2000L * attempt)
+                sleepInterruptible(2000L * attempt, generation)
                 if (!userStopped) startTunnel()
                 reconnecting = false
                 break // startTunnel spawns a fresh monitor
@@ -222,7 +221,52 @@ class NexVpnService : VpnService() {
         }.apply { isDaemon = true; start() }
     }
 
+    /**
+     * Restart core engine + hev on the existing TUN interface (kill
+     * switch path): the TUN never closes, so no traffic can leak while
+     * the engines come back.
+     */
+    private fun restartEnginesOnTun(): Boolean {
+        val pfd = tunInterface ?: return false
+        val configs = ConfigStore.load(this)
+        val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
+        val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+            ?: return false
+        val socksPort = Settings.getInt(this, "localPort", 10808)
+        if (!EngineManager.startEngine(
+                this, config, socksPort,
+                Settings.getBool(this, "lanSharing", false),
+                Settings.getString(this, "dns1", "1.1.1.1"),
+                Settings.getString(this, "dns2", "9.9.9.9"),
+            )
+        ) return false
+        if (userStopped) { EngineManager.stopAll(); return false }
+        if (!EngineManager.startTun2Socks(this, pfd, socksPort)) return false
+        if (userStopped) { EngineManager.stopAll(); return false }
+        TunnelState.connected.value = true
+        TunnelState.connecting.value = false
+        TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
+        startReconnectMonitor()
+        return true
+    }
+
+    /** Backoff sleep in 250ms slices so a manual stop interrupts it. */
+    private fun sleepInterruptible(ms: Long, generation: Int) {
+        var remaining = ms
+        while (remaining > 0 && !userStopped && generation == monitorGeneration) {
+            val slice = minOf(250L, remaining)
+            Thread.sleep(slice)
+            remaining -= slice
+        }
+    }
+
     private fun stopTunnel() {
+        // Invalidate any in-flight reconnect loop: without this a manual
+        // stop during backoff left `reconnecting` true and onStartCommand
+        // silently rejected new starts (dead Connect/QS tile) for up to
+        // the remaining backoff (30s kill switch / 10s auto-reconnect).
+        reconnecting = false
+        monitorGeneration++
         val wasActive = tunInterface != null ||
             TunnelState.connected.value || TunnelState.connecting.value
         EngineManager.stopAll()

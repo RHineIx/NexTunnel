@@ -15,8 +15,8 @@ android {
         targetSdk = 36
         // The release workflow overrides these from the git tag
         // (-PappVersionName / -PappVersionCode); defaults are for local builds.
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 28
-        versionName = (project.findProperty("appVersionName") as String?) ?: "1.3.4"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 32
+        versionName = (project.findProperty("appVersionName") as String?) ?: "1.6.0"
 
         // Engines ship only as arm64-v8a PIE executables.
         ndk {

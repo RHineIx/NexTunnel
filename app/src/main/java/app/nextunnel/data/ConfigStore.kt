@@ -43,7 +43,8 @@ object ConfigStore {
         put("injectMode", c.injectMode); put("payload", c.payload)
         put("proxyHost", c.proxyHost); put("proxyPort", c.proxyPort)
         put("dnsttDomain", c.dnsttDomain); put("dnsttPubKey", c.dnsttPubKey)
-        put("dnsServer", c.dnsServer); put("rawJson", c.rawJson)
+        put("dnsServer", c.dnsServer)
+        put("locked", c.locked); put("expiresAt", c.expiresAt)
         put("allowInsecure", c.allowInsecure); put("alpn", c.alpn); put("headerType", c.headerType)
         put("muxEnabled", c.muxEnabled); put("bufferSize", c.bufferSize); put("injectPort", c.injectPort)
     }
@@ -70,7 +71,8 @@ object ConfigStore {
         injectMode = o.optString("injectMode", "direct"), payload = o.optString("payload"),
         proxyHost = o.optString("proxyHost"), proxyPort = o.optInt("proxyPort"),
         dnsttDomain = o.optString("dnsttDomain"), dnsttPubKey = o.optString("dnsttPubKey"),
-        dnsServer = o.optString("dnsServer", "8.8.8.8:53"), rawJson = o.optString("rawJson"),
+        dnsServer = o.optString("dnsServer", "8.8.8.8:53"),
+        locked = o.optBoolean("locked", false), expiresAt = o.optLong("expiresAt", 0L),
         allowInsecure = o.optBoolean("allowInsecure"), alpn = o.optString("alpn", "h2,http/1.1"),
         headerType = o.optString("headerType", "none"), muxEnabled = o.optBoolean("muxEnabled"),
         bufferSize = o.optInt("bufferSize", 32768), injectPort = o.optInt("injectPort"),

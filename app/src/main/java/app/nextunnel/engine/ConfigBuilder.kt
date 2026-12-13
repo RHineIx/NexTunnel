@@ -10,22 +10,6 @@ object ConfigBuilder {
 
     /** Full Xray JSON with local SOCKS (+HTTP) inbound. */
     fun xrayJson(c: TunnelConfig, socksPort: Int, lanSharing: Boolean, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): String {
-        if (c.rawJson.isNotBlank()) {
-            // Raw JSON must not re-enable sniffing: the legacy Xray 1.8.4
-            // QUIC sniffer panics on large packets (killed the engine
-            // twice on-device), and no routing here needs domain sniffing.
-            return runCatching {
-                val raw = JSONObject(c.rawJson)
-                val inbounds = raw.optJSONArray("inbounds")
-                if (inbounds != null) {
-                    for (i in 0 until inbounds.length()) {
-                        inbounds.optJSONObject(i)
-                            ?.put("sniffing", JSONObject().put("enabled", false))
-                    }
-                }
-                raw.toString(2)
-            }.getOrElse { c.rawJson }
-        }
         val listen = if (lanSharing) "0.0.0.0" else "127.0.0.1"
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning").put("access", "none"))
@@ -125,11 +109,13 @@ object ConfigBuilder {
             else -> o.put("protocol", "freedom")
         }
         o.put("streamSettings", streamSettings(c))
-        // Mux on for mux-capable protocols: without it every flow opens
-        // a new WebSocket and the CDN/server closes many of them
-        // (ERR_CONNECTION_CLOSED on sites, 2026-12-13 device test).
-        if (c.protocol == Protocol.VLESS || c.protocol == Protocol.VMESS ||
-            c.protocol == Protocol.TROJAN
+        // Mux follows the editor toggle (default off) so it can be
+        // A/B tested on-device. Forced-on mux capped throughput at
+        // ~60 Mbps vs DarkTunnel 69 on red15 (2026-12-13, hev build);
+        // the earlier mux-off site failures were confounded by IPv6
+        // TUN + QUIC blackhole, both since removed.
+        if (c.muxEnabled && (c.protocol == Protocol.VLESS ||
+                c.protocol == Protocol.VMESS || c.protocol == Protocol.TROJAN)
         ) {
             o.put("mux", JSONObject().put("enabled", true).put("concurrency", 4))
         }
