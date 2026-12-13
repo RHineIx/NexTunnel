@@ -1011,10 +1011,19 @@ private fun ConfigsScreen(
                     }
                     Spacer(Modifier.size(13.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            config.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (isSelected) NexColors.AccentSoft else NexColors.TextPrimary,
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                config.name, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) NexColors.AccentSoft else NexColors.TextPrimary,
+                            )
+                            if (config.locked) {
+                                Spacer(Modifier.size(6.dp))
+                                Icon(
+                                    painterResource(R.drawable.ic_tabler_lock), "Locked",
+                                    tint = NexColors.TextSecondary, modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
                         Text(
                             when {
                                 config.expired -> "Expired"

@@ -379,7 +379,7 @@ fun EditConfigScreen(
         SectionCard("Export (.nex)") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    painterResource(R.drawable.ic_tabler_shield_lock), null,
+                    painterResource(R.drawable.ic_tabler_lock), null,
                     tint = NexColors.TextSecondary, modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.size(12.dp))

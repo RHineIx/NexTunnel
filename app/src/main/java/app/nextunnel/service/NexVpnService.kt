@@ -73,6 +73,12 @@ class NexVpnService : VpnService() {
             stopSelf()
             return
         }
+        if (config.expired) {
+            TunnelState.log("ERROR", "Config expired: ${config.name}")
+            TunnelState.connecting.value = false
+            stopSelf()
+            return
+        }
         val socksPort = Settings.getInt(this, "localPort", 10808)
         val lanSharing = Settings.getBool(this, "lanSharing", false)
         val dns1 = Settings.getString(this, "dns1", "1.1.1.1")
