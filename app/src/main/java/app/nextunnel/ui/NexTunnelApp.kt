@@ -93,6 +93,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1605,7 +1606,6 @@ private fun ThemeOption(
 private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
     Row(
         modifier = Modifier
-            .animateContentSize(tween(320, easing = NexMotionEasing))
             .clip(RoundedCornerShape(32.dp))
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
@@ -1613,17 +1613,21 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
         Tab.entries.forEach { tab ->
-          AnimatedVisibility(
-            visible = logsEnabled || tab != Tab.Logs,
-            enter = expandHorizontally(tween(320, easing = NexMotionEasing)) +
-                fadeIn(tween(220, easing = NexMotionEasing)),
-            exit = shrinkHorizontally(tween(280, easing = NexMotionEasing)) +
-                fadeOut(tween(160, easing = NexMotionEasing)),
-          ) {
             val selected = tab == current && !editing
+            val itemWidth by androidx.compose.animation.core.animateDpAsState(
+                targetValue = if (tab == Tab.Logs && !logsEnabled) 0.dp else 84.dp,
+                animationSpec = tween(320, easing = NexMotionEasing),
+                label = "navItemWidth",
+            )
+            val itemAlpha by animateFloatAsState(
+                targetValue = if (tab == Tab.Logs && !logsEnabled) 0f else 1f,
+                animationSpec = tween(220, easing = NexMotionEasing),
+                label = "navItemAlpha",
+            )
             Column(
                 modifier = Modifier
-                    .width(84.dp)
+                    .width(itemWidth)
+                    .alpha(itemAlpha)
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         animateColorAsState(
@@ -1650,7 +1654,6 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                     color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
                 )
             }
-          }
         }
     }
 }
