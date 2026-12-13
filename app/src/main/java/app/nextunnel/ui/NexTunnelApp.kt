@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -89,6 +90,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -357,9 +361,22 @@ private fun HomeScreen(
 
     GlassScrollPage(
         header = {
-            Spacer(Modifier.height(16.dp))
-            Text("NexTunnel", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(20.dp))
+            Box(
+                modifier = Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = buildAnnotatedString {
+                        append("Ne")
+                        // Fixed launcher-brand mint; independent of theme accent.
+                        withStyle(SpanStyle(color = Color(0xFF5FD3A5))) { append("x") }
+                        append("Tunnel")
+                    },
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NexColors.TextPrimary,
+                )
+            }
         },
     ) {
 
@@ -572,12 +589,6 @@ private fun HomeScreen(
                 "Start on boot", R.drawable.ic_tabler_power, startOnBoot, Modifier.weight(1f),
             ) { startOnBoot = it; Settings.putBool(context, "startOnBoot", it) }
         }
-        Spacer(Modifier.height(18.dp))
-        Text(
-            "Version 1.3.4",
-            fontSize = 12.sp, color = NexColors.TextSecondary,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
         Spacer(Modifier.height(18.dp))
     }
 }
@@ -999,21 +1010,35 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
             modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
                 .padding(horizontal = 18.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Proxy logs", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                IconButton(onClick = { clipboard.setText(AnnotatedString(logsText())) }) {
-                    Icon(painterResource(R.drawable.ic_tabler_copy), "Copy", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
-                }
-                IconButton(onClick = { exportLauncher.launch("nextunnel-logs.txt") }) {
-                    Icon(painterResource(R.drawable.ic_tabler_download), "Export", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
-                }
-                IconButton(onClick = onClear) {
-                    Icon(painterResource(R.drawable.ic_tabler_trash), "Clear", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
-                }
-            }
+            CompactScreenTitle(
+                title = "Proxy logs",
+                sideWidth = 96.dp,
+                leading = {
+                    IconButton(onClick = { frozen = if (frozen == null) logs else null }) {
+                        Icon(
+                            painterResource(
+                                if (frozen != null) R.drawable.ic_tabler_player_play
+                                else R.drawable.ic_tabler_player_pause,
+                            ),
+                            contentDescription = if (frozen != null) "Resume" else "Pause",
+                            tint = if (frozen != null) NexColors.Amber else NexColors.TextSecondary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    IconButton(onClick = { clipboard.setText(AnnotatedString(logsText())) }) {
+                        Icon(painterResource(R.drawable.ic_tabler_copy), "Copy", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
+                    }
+                },
+                trailing = {
+                    IconButton(onClick = { exportLauncher.launch("nextunnel-logs.txt") }) {
+                        Icon(painterResource(R.drawable.ic_tabler_download), "Export", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
+                    }
+                    IconButton(onClick = onClear) {
+                        Icon(painterResource(R.drawable.ic_tabler_trash), "Clear", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
+                    }
+                },
+            )
+            Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -1090,7 +1115,7 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth().weight(1f)
                         .verticalScroll(scroll)
-                        .padding(top = 14.dp, bottom = navClearance + 80.dp),
+                        .padding(top = 14.dp, bottom = navClearance),
                 ) {
                     visible.forEach { entry ->
                         Row(modifier = Modifier.padding(vertical = 5.dp)) {
@@ -1113,24 +1138,6 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     }
                 }
             }
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 18.dp, bottom = navClearance + 8.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(NexColors.SurfaceVariant)
-                .clickable { frozen = if (frozen == null) logs else null }
-                .padding(20.dp),
-        ) {
-            Icon(
-                painterResource(
-                    if (frozen != null) R.drawable.ic_tabler_player_play
-                    else R.drawable.ic_tabler_player_pause,
-                ),
-                contentDescription = if (frozen != null) "Resume" else "Pause",
-                tint = NexColors.TextPrimary, modifier = Modifier.size(24.dp),
-            )
         }
     }
 }
@@ -1322,15 +1329,16 @@ private fun PerAppPicker(onBack: () -> Unit) {
         modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
             .padding(horizontal = 18.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
-            }
-            Text("Select apps", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        }
+        CompactScreenTitle(
+            title = "Select apps",
+            sideWidth = 48.dp,
+            leading = {
+                IconButton(onClick = onBack) {
+                    Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                }
+            },
+        )
+        Spacer(Modifier.height(10.dp))
         Text(
             "${selected.size} selected · applied on next connect",
             fontSize = 12.sp, color = NexColors.TextSecondary,
@@ -1383,9 +1391,7 @@ private fun PerAppPicker(onBack: () -> Unit) {
 
 @Composable
 fun ScreenTitle(title: String) {
-    Spacer(Modifier.height(14.dp))
-    Text(title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(18.dp))
+    CompactScreenTitle(title)
 }
 
 @Composable

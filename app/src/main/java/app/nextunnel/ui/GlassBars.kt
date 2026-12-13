@@ -6,17 +6,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -29,8 +34,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 
@@ -41,7 +49,9 @@ private val HeaderMaskFade = 32.dp
 private val HeaderTintFade = 56.dp
 private val HeaderFallbackFade = 48.dp
 private val BottomTintFade = 60.dp
-private val HeaderOverscan = 20.dp
+private val HeaderOverscan = 12.dp
+private val HeaderContentGap = 10.dp
+internal val CompactHeaderHeight = 48.dp
 
 /**
  * A fixed header over a single scrolling Haze source. The measured header
@@ -61,8 +71,10 @@ internal fun GlassScrollPage(
     val headerHeight = if (headerHeightPx > 0) {
         with(density) { headerHeightPx.toDp() }
     } else {
-        statusInset + 64.dp
+        statusInset + CompactHeaderHeight
     }
+
+    val backdropHeight = headerHeight + HeaderOverscan
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -73,12 +85,14 @@ internal fun GlassScrollPage(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 18.dp, end = 18.dp, bottom = navClearance),
         ) {
-            Spacer(Modifier.height(headerHeight))
+            // Reserve the whole fade, not just the title. At rest the first
+            // item is clear; after scrolling it can pass behind the glass.
+            Spacer(Modifier.height(backdropHeight + HeaderContentGap))
             content()
         }
         HeaderBackdrop(
             modifier = Modifier.align(Alignment.TopCenter),
-            height = headerHeight + HeaderOverscan,
+            height = backdropHeight,
         )
         Column(
             modifier = Modifier
@@ -88,6 +102,42 @@ internal fun GlassScrollPage(
                 .statusBarsPadding()
                 .padding(horizontal = 18.dp),
             content = header,
+        )
+    }
+}
+
+/**
+ * Compact, genuinely centered title with equal action slots on both sides.
+ * A minimum height (not a fixed height) lets enlarged text wrap if necessary.
+ */
+@Composable
+internal fun CompactScreenTitle(
+    title: String,
+    sideWidth: Dp = 0.dp,
+    leading: @Composable RowScope.() -> Unit = {},
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.width(sideWidth),
+            verticalAlignment = Alignment.CenterVertically,
+            content = leading,
+        )
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            color = NexColors.TextPrimary,
+        )
+        Row(
+            modifier = Modifier.width(sideWidth),
+            verticalAlignment = Alignment.CenterVertically,
+            content = trailing,
         )
     }
 }

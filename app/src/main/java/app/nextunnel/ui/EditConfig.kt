@@ -199,22 +199,17 @@ fun EditConfigScreen(
     GlassScrollPage(
         contentModifier = Modifier.onFocusEvent { fieldFocused = it.hasFocus },
         header = {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = {
-                    if (fieldFocused) focusManager.clearFocus() else onBack()
-                }) {
-                    Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
-                }
-                Text(
-                    if (initial == null) "New config" else "Edit config",
-                    fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(14.dp))
+            CompactScreenTitle(
+                title = if (initial == null) "New config" else "Edit config",
+                sideWidth = 48.dp,
+                leading = {
+                    IconButton(onClick = {
+                        if (fieldFocused) focusManager.clearFocus() else onBack()
+                    }) {
+                        Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                    }
+                },
+            )
         },
     ) {
 
