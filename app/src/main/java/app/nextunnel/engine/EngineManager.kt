@@ -94,7 +94,7 @@ object EngineManager {
             val deadline = System.currentTimeMillis() + 12000
             var ready = false
             while (System.currentTimeMillis() < deadline) {
-                if (!p.isAlive) break
+                if (!p.alive()) break
                 try {
                     java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 400) }
                     ready = true; break
@@ -161,12 +161,12 @@ object EngineManager {
 
             // Wait for the wrapper's Unix socket, then send the TUN fd.
             val deadline = System.currentTimeMillis() + 5000
-            while (!sockFile.exists() && p.isAlive &&
+            while (!sockFile.exists() && p.alive() &&
                 System.currentTimeMillis() < deadline
             ) {
                 Thread.sleep(50)
             }
-            if (!p.isAlive || !sockFile.exists()) {
+            if (!p.alive() || !sockFile.exists()) {
                 TunnelState.log("ERROR", "tun2socks wrapper did not start (see logs above)")
                 return false
             }
@@ -182,7 +182,7 @@ object EngineManager {
                 socket.outputStream.flush()
             }
             Thread.sleep(600)
-            if (!p.isAlive) {
+            if (!p.alive()) {
                 TunnelState.log("ERROR", "tun2socks exited immediately (see logs above)")
                 return false
             }
@@ -231,9 +231,9 @@ object EngineManager {
         }
     }
 
-    fun isEngineAlive(): Boolean = engineProcess?.isAlive == true
+    fun isEngineAlive(): Boolean = engineProcess?.alive() == true
 
-    fun isTunAlive(): Boolean = tunProcess?.isAlive == true
+    fun isTunAlive(): Boolean = tunProcess?.alive() == true
 
     /** Real UDP test: SOCKS5 UDP ASSOCIATE + DNS query to 1.1.1.1 through the tunnel. */
     fun checkUdp(socksPort: Int): Boolean {
@@ -286,4 +286,12 @@ object EngineManager {
         tun?.let { runCatching { it.destroy() } }
         engine?.let { runCatching { it.destroy() } }
     }
+}
+
+/** Process.isAlive needs API 26; this works from minSdk 24. */
+private fun Process.alive(): Boolean = try {
+    exitValue()
+    false
+} catch (e: IllegalThreadStateException) {
+    true
 }

@@ -22,6 +22,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -180,16 +186,35 @@ fun EditConfigScreen(
         }
     }
 
+    val focusManager = LocalFocusManager.current
+    var fieldFocused by remember { mutableStateOf(false) }
+    // Back first clears an active input field, then leaves the screen.
+    BackHandler {
+        if (fieldFocused) focusManager.clearFocus() else onBack()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onTap = { focusManager.clearFocus() })
+            },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .onFocusEvent { fieldFocused = it.hasFocus }
+            .hazeContent()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = {
+                if (fieldFocused) focusManager.clearFocus() else onBack()
+            }) {
                 Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
             }
             Text(
@@ -397,6 +422,7 @@ fun EditConfigScreen(
             if (error.isBlank()) onSave(build())
         }
         Spacer(Modifier.height(22.dp))
+    }
     }
 }
 

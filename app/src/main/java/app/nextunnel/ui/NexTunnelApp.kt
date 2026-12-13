@@ -12,14 +12,31 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,7 +44,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +53,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,7 +69,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,13 +78,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -76,7 +91,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -96,6 +110,10 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,7 +121,15 @@ import org.json.JSONArray
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.math.abs
-import kotlin.math.roundToInt
+
+val LocalHazeState = androidx.compose.runtime.compositionLocalOf<HazeState?> { null }
+
+/** Marks scrollable content as the backdrop-blur source for the bars. */
+@Composable
+fun Modifier.hazeContent(): Modifier {
+    val state = LocalHazeState.current
+    return if (state != null) this.hazeSource(state) else this
+}
 
 private enum class Tab(val label: String, @DrawableRes val icon: Int) {
     Home("Home", R.drawable.ic_tabler_home),
@@ -163,7 +189,7 @@ fun NexTunnelApp() {
         else NexVpnService.start(context)
     }
 
-    // Theme: persisted, controlled only from the draggable floating button.
+    // Theme: persisted, controlled from Settings > Appearance.
     var themeMode by remember {
         mutableStateOf(
             runCatching { ThemeMode.valueOf(Settings.getString(context, "themeMode", "System")) }
@@ -180,20 +206,34 @@ fun NexTunnelApp() {
     remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
     val logs by TunnelState.logs.collectAsState()
 
+    val hazeState = rememberHazeState()
     NexTunnelTheme(dark = dark) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().background(NexColors.Background),
+      androidx.compose.runtime.CompositionLocalProvider(LocalHazeState provides hazeState) {
+        val focusManager = LocalFocusManager.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NexColors.Background)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { focusManager.clearFocus() })
+                },
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 18.dp),
+            Box(
+                modifier = Modifier.fillMaxSize(),
             ) {
-                Box(modifier = Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = if (editing) "edit" else tab.name,
+                    transitionSpec = {
+                        (fadeIn(tween(260)) + slideInHorizontally(tween(300)) { it / 14 })
+                            .togetherWith(
+                                fadeOut(tween(160)) +
+                                    slideOutHorizontally(tween(220)) { -it / 18 },
+                            )
+                    },
+                    label = "screen",
+                ) { screen ->
                     when {
-                        editing -> EditConfigScreen(
+                        screen == "edit" -> EditConfigScreen(
                             initial = editingConfig,
                             onBack = { editing = false },
                             onSave = { config ->
@@ -205,7 +245,7 @@ fun NexTunnelApp() {
                                 tab = Tab.Configs
                             },
                         )
-                        tab == Tab.Home -> HomeScreen(
+                        screen == Tab.Home.name -> HomeScreen(
                             connected = connected,
                             connecting = connecting,
                             selected = selected,
@@ -213,7 +253,7 @@ fun NexTunnelApp() {
                             onOpenConfigs = { tab = Tab.Configs },
                             onAddConfig = { editingConfig = null; editing = true },
                         )
-                        tab == Tab.Configs -> ConfigsScreen(
+                        screen == Tab.Configs.name -> ConfigsScreen(
                             configs = configs,
                             selectedId = selected?.id ?: 0L,
                             onSelect = { select(it); tab = Tab.Home },
@@ -238,11 +278,21 @@ fun NexTunnelApp() {
                                 if (idx >= 0) { configs[idx] = config; persist() }
                             },
                         )
-                        tab == Tab.Logs -> LogsScreen(
+                        screen == Tab.Logs.name -> LogsScreen(
                             logs = logs,
                             onClear = { TunnelState.clearLogs() },
                         )
-                        tab == Tab.Settings -> SettingsScreen(
+                        screen == Tab.Settings.name -> SettingsScreen(
+                            themeMode = themeMode,
+                            dynamicColors = dynamicColors,
+                            onThemeMode = {
+                                themeMode = it
+                                Settings.putString(context, "themeMode", it.name)
+                            },
+                            onDynamicColors = {
+                                dynamicColors = it
+                                Settings.putBool(context, "dynamicColors", it)
+                            },
                             configs = configs,
                             onImport = { imported ->
                                 imported.forEach { cfg ->
@@ -253,177 +303,42 @@ fun NexTunnelApp() {
                         )
                     }
                 }
+            }
+            // Floating navigation: no opaque parent, content stays
+            // visible behind and around the rounded surface.
+            // 60dp theme-colored gradient behind the floating nav
+            // (Nekogram main-tabs style), no opaque container.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = bezierStops(
+                                NexColors.Background.copy(alpha = 0.85f), 0f, 1f,
+                            ).reversedArray()
+                                .map { (1f - it.first) to it.second }
+                                .sortedBy { it.first }.toTypedArray(),
+                        ),
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
                 BottomNav(current = tab, editing = editing) {
                     tab = it
                     editing = false
                 }
             }
-
-            // Draggable floating theme button: isolated composable so
-            // dragging never recomposes the rest of the UI.
-            FloatingThemeToolbar(
-                maxWidth = maxWidth,
-                maxHeight = maxHeight,
-                themeMode = themeMode,
-                dynamicColors = dynamicColors,
-                onThemeMode = {
-                    themeMode = it
-                    Settings.putString(context, "themeMode", it.name)
-                },
-                onDynamicColors = {
-                    dynamicColors = it
-                    Settings.putBool(context, "dynamicColors", it)
-                },
-            )
         }
-
+      }
     }
 }
 
-
-/**
- * Floating theme toolbar in the style of the user's UmbraProxy
- * FloatingToolbar: a draggable palette tab on the right edge; tapping
- * it opens a floating panel next to the tab (not a bottom sheet).
- */
-@Composable
-private fun FloatingThemeToolbar(
-    maxWidth: androidx.compose.ui.unit.Dp,
-    maxHeight: androidx.compose.ui.unit.Dp,
-    themeMode: ThemeMode,
-    dynamicColors: Boolean,
-    onThemeMode: (ThemeMode) -> Unit,
-    onDynamicColors: (Boolean) -> Unit,
-) {
-    val context = LocalContext.current
-    val density = LocalDensity.current
-    val tabWidthDp = 48.dp
-    val tabHeightDp = 56.dp
-    val panelWidthDp = 220.dp
-    val maxOffsetY = with(density) { (maxHeight - tabHeightDp - 90.dp).toPx() }
-        .coerceAtLeast(0f)
-    var offsetY by remember(maxOffsetY) {
-        mutableFloatStateOf(
-            Settings.getFloat(context, "fabFraction", 0.5f).coerceIn(0f, 1f) * maxOffsetY,
-        )
-    }
-    var expanded by remember { mutableStateOf(false) }
-    val topPx = with(density) { 70.dp.toPx() }
-    val tabXPx = with(density) { (maxWidth - tabWidthDp).toPx() }
-    val panelXPx = with(density) { (maxWidth - tabWidthDp - panelWidthDp - 8.dp).toPx() }
-    // Keep the panel on screen even when the tab is dragged to the bottom.
-    val panelMaxYPx = with(density) { (maxHeight - 320.dp).toPx() }.coerceAtLeast(topPx)
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (expanded) {
-            // Tap outside the panel to close it.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember {
-                            androidx.compose.foundation.interaction.MutableInteractionSource()
-                        },
-                        indication = null,
-                    ) { expanded = false },
-            )
-        }
-
-        androidx.compose.animation.AnimatedVisibility(
-            visible = expanded,
-            enter = androidx.compose.animation.fadeIn(),
-            exit = androidx.compose.animation.fadeOut(),
-            modifier = Modifier.offset {
-                IntOffset(
-                    panelXPx.roundToInt(),
-                    (topPx + offsetY).coerceAtMost(panelMaxYPx).roundToInt(),
-                )
-            },
-        ) {
-            androidx.compose.material3.Surface(
-                modifier = Modifier.width(panelWidthDp),
-                shape = RoundedCornerShape(28.dp),
-                color = NexColors.Surface,
-                shadowElevation = 8.dp,
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        "Theme",
-                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        color = NexColors.TextSecondary,
-                        modifier = Modifier.padding(start = 8.dp, bottom = 6.dp, top = 4.dp),
-                    )
-                    ThemeOption(
-                        R.drawable.ic_tabler_device_desktop, "System",
-                        themeMode == ThemeMode.System,
-                    ) { onThemeMode(ThemeMode.System); expanded = false }
-                    ThemeOption(
-                        R.drawable.ic_tabler_sun, "Light",
-                        themeMode == ThemeMode.Light,
-                    ) { onThemeMode(ThemeMode.Light); expanded = false }
-                    ThemeOption(
-                        R.drawable.ic_tabler_moon, "Dark",
-                        themeMode == ThemeMode.Dark,
-                    ) { onThemeMode(ThemeMode.Dark); expanded = false }
-                    Spacer(Modifier.height(4.dp))
-                    Divider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "Dynamic colors",
-                            fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                            color = NexColors.TextSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        NexSwitch(dynamicColors, onDynamicColors)
-                    }
-                }
-            }
-        }
-
-        androidx.compose.material3.Surface(
-            onClick = { expanded = !expanded },
-            modifier = Modifier
-                .offset { IntOffset(tabXPx.roundToInt(), (topPx + offsetY).roundToInt()) }
-                .pointerInput(maxOffsetY) {
-                    detectDragGestures(
-                        onDragEnd = {
-                            if (maxOffsetY > 0f) {
-                                Settings.putFloat(
-                                    context, "fabFraction",
-                                    (offsetY / maxOffsetY).coerceIn(0f, 1f),
-                                )
-                            }
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            offsetY = (offsetY + dragAmount.y).coerceIn(0f, maxOffsetY)
-                        },
-                    )
-                },
-            shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
-            color = NexColors.Accent,
-            shadowElevation = 6.dp,
-        ) {
-            Box(
-                modifier = Modifier.size(width = tabWidthDp, height = tabHeightDp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_tabler_palette),
-                    contentDescription = "Theme (drag to move)",
-                    tint = Color.White,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-    }
-}
 
 /* ---------------- Home (original layout, screenshot palette/corners) ---------------- */
 
@@ -443,18 +358,17 @@ private fun HomeScreen(
     var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
     val localPort = Settings.getInt(context, "localPort", 10808)
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeContent()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "NexTunnel", fontSize = 26.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        Spacer(Modifier.height(16.dp))
+        Text("NexTunnel", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(20.dp))
 
         // Hero status card
@@ -463,35 +377,84 @@ private fun HomeScreen(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(28.dp))
                 .background(NexColors.Surface)
+                .animateContentSize(tween(300))
                 .padding(22.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(104.dp)
-                        .clip(CircleShape)
-                        .background(NexColors.Circle)
-                        .clickable { onToggleConnection() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_tabler_shield_lock),
-                        contentDescription = "Toggle connection",
-                        tint = if (connected) NexColors.Teal else NexColors.TextSecondary,
-                        modifier = Modifier.size(46.dp),
-                    )
+                val pulse = rememberInfiniteTransition(label = "pulse")
+                val pulseScale by pulse.animateFloat(
+                    initialValue = 1f, targetValue = 1.22f,
+                    animationSpec = infiniteRepeatable(
+                        tween(1100), RepeatMode.Restart,
+                    ),
+                    label = "pulseScale",
+                )
+                val pulseAlpha by pulse.animateFloat(
+                    initialValue = 0.35f, targetValue = 0f,
+                    animationSpec = infiniteRepeatable(
+                        tween(1100), RepeatMode.Restart,
+                    ),
+                    label = "pulseAlpha",
+                )
+                val circleScale by animateFloatAsState(
+                    if (connected) 1.04f else 1f,
+                    spring(dampingRatio = 0.55f, stiffness = 260f),
+                    label = "circleScale",
+                )
+                val iconTint by animateColorAsState(
+                    if (connected) NexColors.Teal else NexColors.TextSecondary,
+                    tween(350), label = "iconTint",
+                )
+                Box(contentAlignment = Alignment.Center) {
+                    if (connecting) {
+                        Box(
+                            modifier = Modifier
+                                .size(104.dp)
+                                .graphicsLayer {
+                                    scaleX = pulseScale; scaleY = pulseScale
+                                    alpha = pulseAlpha
+                                }
+                                .clip(CircleShape)
+                                .background(NexColors.Teal),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(104.dp)
+                            .graphicsLayer { scaleX = circleScale; scaleY = circleScale }
+                            .clip(CircleShape)
+                            .background(NexColors.Circle)
+                            .clickable { onToggleConnection() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_tabler_shield_lock),
+                            contentDescription = "Toggle connection",
+                            tint = iconTint,
+                            modifier = Modifier.size(46.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.size(18.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        when {
+                    AnimatedContent(
+                        targetState = when {
                             connected -> "Connected"
                             connecting -> "Connecting…"
                             else -> "Not connected"
                         },
-                        fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                        color = if (connected) NexColors.Teal else NexColors.TextPrimary,
-                    )
+                        transitionSpec = {
+                            (fadeIn(tween(240)) + scaleIn(tween(240), 0.94f))
+                                .togetherWith(fadeOut(tween(140)))
+                        },
+                        label = "status",
+                    ) { status ->
+                        Text(
+                            status,
+                            fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (connected) NexColors.Teal else NexColors.TextPrimary,
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         selected?.let { "${it.protocol.label} · ${it.detail}" }
@@ -503,16 +466,6 @@ private fun HomeScreen(
                         MiniTag("SOCKS :$localPort")
                         if (selected != null) MiniTag(selected.coreLabel)
                     }
-                    if (connected) {
-                        val downBps by TunnelState.downBps.collectAsState()
-                        val upBps by TunnelState.upBps.collectAsState()
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "↓ ${formatSpeed(downBps)}   ↑ ${formatSpeed(upBps)}",
-                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            color = NexColors.Teal,
-                        )
-                    }
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -521,7 +474,10 @@ private fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().height(58.dp),
                 shape = RoundedCornerShape(20.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (connected) NexColors.SurfaceVariant else NexColors.Accent,
+                    containerColor = animateColorAsState(
+                        if (connected) NexColors.SurfaceVariant else NexColors.Accent,
+                        tween(350), label = "btnColor",
+                    ).value,
                     contentColor = if (connected) NexColors.TextPrimary else Color.White,
                 ),
             ) {
@@ -626,11 +582,12 @@ private fun HomeScreen(
         }
         Spacer(Modifier.height(18.dp))
         Text(
-            "Version 1.2.5",
+            "Version 1.3.4",
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
         Spacer(Modifier.height(18.dp))
+    }
     }
 }
 
@@ -852,8 +809,14 @@ private fun ConfigsScreen(
         )
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeContent()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
     ) {
         ScreenTitle("Configs")
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -960,6 +923,7 @@ private fun ConfigsScreen(
         PrimaryButton(R.drawable.ic_tabler_plus, "Add manually", onAdd)
         Spacer(Modifier.height(18.dp))
     }
+    }
 }
 
 @Composable
@@ -1049,7 +1013,10 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1168,7 +1135,7 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(bottom = 18.dp)
+                .padding(end = 18.dp, bottom = 18.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(NexColors.SurfaceVariant)
                 .clickable { frozen = if (frozen == null) logs else null }
@@ -1186,10 +1153,14 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
     }
 }
 
-/* ---------------- Settings (no theme here — floating button only) ---------------- */
+/* ---------------- Settings ---------------- */
 
 @Composable
 private fun SettingsScreen(
+    themeMode: ThemeMode,
+    dynamicColors: Boolean,
+    onThemeMode: (ThemeMode) -> Unit,
+    onDynamicColors: (Boolean) -> Unit,
     configs: List<TunnelConfig>,
     onImport: (List<TunnelConfig>) -> Unit,
 ) {
@@ -1239,10 +1210,40 @@ private fun SettingsScreen(
         return
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeContent()
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
     ) {
         ScreenTitle("Settings")
+        SectionCard("Appearance") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    ThemeOption(
+                        R.drawable.ic_tabler_device_desktop, "System",
+                        themeMode == ThemeMode.System,
+                    ) { onThemeMode(ThemeMode.System) }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    ThemeOption(
+                        R.drawable.ic_tabler_sun, "Light",
+                        themeMode == ThemeMode.Light,
+                    ) { onThemeMode(ThemeMode.Light) }
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    ThemeOption(
+                        R.drawable.ic_tabler_moon, "Dark",
+                        themeMode == ThemeMode.Dark,
+                    ) { onThemeMode(ThemeMode.Dark) }
+                }
+            }
+            ToggleRow("Dynamic colors", dynamicColors) { onDynamicColors(it) }
+        }
+        Spacer(Modifier.height(14.dp))
         SectionCard("Connection") {
             NexField("LOCAL SOCKS PORT", localPort, { value ->
                 localPort = value.filter(Char::isDigit)
@@ -1316,11 +1317,12 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Version 1.2.5",
+            "Version 1.3.4",
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
         Spacer(Modifier.height(18.dp))
+    }
     }
 }
 
@@ -1342,22 +1344,24 @@ private fun PerAppPicker(onBack: () -> Unit) {
     val visible = apps.filter {
         query.isBlank() || it.second.contains(query, true) || it.first.contains(query, true)
     }
-    Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 112.dp),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
                 Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Select apps", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "${selected.size} selected · applied on next connect",
-                    fontSize = 12.sp, color = NexColors.TextSecondary,
-                )
-            }
+            Text("Select apps", fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         }
+        Text(
+            "${selected.size} selected · applied on next connect",
+            fontSize = 12.sp, color = NexColors.TextSecondary,
+        )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
@@ -1370,7 +1374,7 @@ private fun PerAppPicker(onBack: () -> Unit) {
         )
         Spacer(Modifier.height(12.dp))
         Column(
-            modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth().weight(1f).hazeContent().verticalScroll(rememberScrollState()),
         ) {
             visible.forEach { (pkg, label) ->
                 Row(
@@ -1397,9 +1401,62 @@ private fun PerAppPicker(onBack: () -> Unit) {
             Spacer(Modifier.height(16.dp))
         }
     }
+    }
 }
 
-/* ---------------- Theme sheet / nav / shared pieces ---------------- */
+/* ---------------- Glass top bar (Telegram style) ---------------- */
+
+/**
+ * Eight gradient stops with cubic-Bezier easing (0.42, 0, 0.58, 1),
+ * mirroring Nekogram's GradientProtectionDrawable.fillColors: full
+ * alpha until [fadeStart], then easing to transparent at [fadeEnd].
+ */
+fun bezierStops(color: Color, fadeStart: Float, fadeEnd: Float): Array<Pair<Float, Color>> {
+    val easing = androidx.compose.animation.core.CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+    val stops = ArrayList<Pair<Float, Color>>(9)
+    stops.add(0f to color)
+    for (i in 0..7) {
+        val t = i / 7f
+        val pos = fadeStart + (fadeEnd - fadeStart) * t
+        stops.add(pos to color.copy(alpha = color.alpha * (1f - easing.transform(t))))
+    }
+    return stops.toTypedArray()
+}
+
+
+@Composable
+fun ScreenTitle(title: String) {
+    Spacer(Modifier.height(14.dp))
+    Text(title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+    Spacer(Modifier.height(18.dp))
+}
+
+@Composable
+fun NexSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedTrackColor = NexColors.SwitchTrack,
+            checkedThumbColor = NexColors.SwitchThumb,
+            checkedBorderColor = Color.Transparent,
+            uncheckedTrackColor = NexColors.SurfaceVariant,
+            uncheckedThumbColor = NexColors.TextSecondary,
+            uncheckedBorderColor = NexColors.Border,
+        ),
+    )
+}
+
+@Composable
+fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        NexSwitch(checked, onCheckedChange)
+    }
+}
 
 @Composable
 private fun ThemeOption(
@@ -1408,77 +1465,50 @@ private fun ThemeOption(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    androidx.compose.material3.Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
-        color = if (selected) NexColors.Accent else NexColors.Surface,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                painterResource(icon), null,
-                tint = if (selected) Color.White else NexColors.TextSecondary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                label, fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                color = if (selected) Color.White else NexColors.TextPrimary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 6.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(NexColors.Surface)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                animateColorAsState(
+                    if (selected) NexColors.SurfaceVariant else Color.Transparent,
+                    tween(250), label = "themeOpt",
+                ).value,
+            )
+            .border(
+                1.dp,
+                if (selected) NexColors.AccentSoft.copy(alpha = 0.5f) else NexColors.Border,
+                RoundedCornerShape(16.dp),
+            )
+            .clickable { onClick() }
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Tab.entries.forEach { tab ->
-            val active = tab == current || (editing && tab == Tab.Configs)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(if (active) NexColors.SurfaceVariant else Color.Transparent)
-                    .clickable { onSelect(tab) }
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Icon(
-                    painterResource(tab.icon), tab.label,
-                    tint = if (active) NexColors.AccentSoft else NexColors.TextSecondary,
-                    modifier = Modifier.size(22.dp),
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    tab.label, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                    color = if (active) NexColors.TextPrimary else NexColors.TextSecondary,
-                )
-            }
-        }
+        Icon(
+            painterResource(icon), label,
+            tint = if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.height(5.dp))
+        Text(
+            label, fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
+        )
     }
 }
 
-fun formatSpeed(bps: Long): String = when {
-    bps >= 1_000_000 -> String.format("%.1f MB/s", bps / 1_000_000.0)
-    bps >= 1_000 -> String.format("%.0f KB/s", bps / 1_000.0)
-    else -> "$bps B/s"
+fun formatSpeed(bps: Long): String {
+    val mbps = bps * 8 / 1_000_000.0
+    return if (mbps >= 1) "%.1f Mbps".format(mbps)
+    else "%.0f Kbps".format(bps * 8 / 1_000.0)
 }
 
-fun formatBytes(b: Long): String = when {
-    b >= 1_000_000_000 -> String.format("%.2f GB", b / 1_000_000_000.0)
-    b >= 1_000_000 -> String.format("%.1f MB", b / 1_000_000.0)
-    b >= 1_000 -> String.format("%.0f KB", b / 1_000.0)
-    else -> "$b B"
+fun formatBytes(bytes: Long): String = when {
+    bytes >= 1_000_000_000 -> "%.2f GB".format(bytes / 1e9)
+    bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1e6)
+    bytes >= 1_000 -> "%.1f KB".format(bytes / 1e3)
+    else -> "$bytes B"
 }
 
 @Composable
@@ -1496,76 +1526,118 @@ private fun DiagnosticsCard() {
             kotlinx.coroutines.delay(1000)
         }
     }
-    val uptimeSec = if (connected && sessionStart > 0) (now - sessionStart) / 1000 else 0
+    val session = if (connected && sessionStart > 0) {
+        val sec = ((now - sessionStart) / 1000).coerceAtLeast(0)
+        "%02d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
+    } else "00:00:00"
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(NexColors.Surface)
-            .padding(16.dp),
+            .animateContentSize(tween(300))
+            .padding(18.dp),
     ) {
-        Text("Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Download", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Text(formatSpeed(downBps), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = NexColors.Teal)
-                Text(formatBytes(downTotal), fontSize = 12.sp, color = NexColors.TextSecondary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(
+                        animateColorAsState(
+                            if (connected) NexColors.Teal else NexColors.TextSecondary,
+                            tween(350), label = "diagDot",
+                        ).value,
+                    ),
+            )
+            Spacer(Modifier.size(9.dp))
+            Text("Diagnostics", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(session, fontSize = 13.sp, color = NexColors.TextSecondary)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(NexColors.SurfaceVariant)
+                    .padding(14.dp),
+            ) {
+                Text("↓ Download", fontSize = 12.sp, color = NexColors.TextSecondary)
+                Spacer(Modifier.height(4.dp))
+                Text(formatSpeed(downBps), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexColors.Teal)
+                Text("Total ${formatBytes(downTotal)}", fontSize = 12.sp, color = NexColors.TextSecondary)
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Upload", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Text(formatSpeed(upBps), fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(formatBytes(upTotal), fontSize = 12.sp, color = NexColors.TextSecondary)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Session", fontSize = 11.sp, color = NexColors.TextSecondary)
-                Text(
-                    String.format("%02d:%02d:%02d", uptimeSec / 3600, uptimeSec % 3600 / 60, uptimeSec % 60),
-                    fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                )
-                Text(if (connected) "connected" else "offline", fontSize = 12.sp, color = NexColors.TextSecondary)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(NexColors.SurfaceVariant)
+                    .padding(14.dp),
+            ) {
+                Text("↑ Upload", fontSize = 12.sp, color = NexColors.TextSecondary)
+                Spacer(Modifier.height(4.dp))
+                Text(formatSpeed(upBps), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = NexColors.AccentSoft)
+                Text("Total ${formatBytes(upTotal)}", fontSize = 12.sp, color = NexColors.TextSecondary)
             }
         }
     }
 }
 
 @Composable
-fun ScreenTitle(title: String) {
-    Spacer(Modifier.height(14.dp))
-    Text(title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-    Spacer(Modifier.height(18.dp))
-}
-
-@Composable
-fun Divider() {
-    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(NexColors.Border))
-}
-
-@Composable
-fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun BottomNav(current: Tab, editing: Boolean, onSelect: (Tab) -> Unit) {
+    val hazeState = LocalHazeState.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(32.dp))
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeEffect(hazeState) {
+                        blurRadius = 24.dp
+                        backgroundColor = NexColors.Background
+                    }
+                } else Modifier,
+            )
+            .background(NexColors.Surface.copy(alpha = 0.72f))
+            .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(label, fontSize = 15.5.sp, modifier = Modifier.weight(1f))
-        NexSwitch(checked, onCheckedChange)
+        Tab.entries.forEach { tab ->
+            val selected = tab == current && !editing
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        animateColorAsState(
+                            if (selected) NexColors.SurfaceVariant else Color.Transparent,
+                            tween(250), label = "navSel",
+                        ).value,
+                    )
+                    .clickable { onSelect(tab) }
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    painterResource(tab.icon), tab.label,
+                    tint = animateColorAsState(
+                        if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
+                        tween(250), label = "navIcon",
+                    ).value,
+                    modifier = Modifier.size(23.dp),
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    tab.label, fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
+                )
+            }
+        }
     }
-}
-
-@Composable
-fun NexSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Switch(
-        checked = checked,
-        onCheckedChange = onCheckedChange,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = NexColors.SwitchThumb,
-            checkedTrackColor = NexColors.SwitchTrack,
-            checkedBorderColor = Color.Transparent,
-            uncheckedThumbColor = NexColors.TextSecondary,
-            uncheckedTrackColor = NexColors.SurfaceVariant,
-            uncheckedBorderColor = NexColors.Border,
-        ),
-    )
 }
 
 @Composable

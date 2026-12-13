@@ -131,8 +131,8 @@ class NexVpnService : VpnService() {
 
     /**
      * Samples this uid's TrafficStats (engine children share the uid, so
-     * this is tunnel traffic) every 2s: live speed + totals for the UI,
-     * and a DIAG log line every ~15s so speed reports carry evidence.
+     * this is tunnel traffic) every 2s: live speed + totals for the
+     * Diagnostics card on the Logs screen.
      */
     private fun startDiagnostics() {
         val generation = monitorGeneration
@@ -143,7 +143,6 @@ class NexVpnService : VpnService() {
             var lastTx = android.net.TrafficStats.getUidTxBytes(uid)
             val baseRx = lastRx
             val baseTx = lastTx
-            var tick = 0
             while (!userStopped && generation == monitorGeneration &&
                 TunnelState.connected.value
             ) {
@@ -156,19 +155,6 @@ class NexVpnService : VpnService() {
                 TunnelState.downTotal.value = (rx - baseRx).coerceAtLeast(0)
                 TunnelState.upTotal.value = (tx - baseTx).coerceAtLeast(0)
                 lastRx = rx; lastTx = tx
-                tick++
-                if (tick % 8 == 0) {
-                    fun mbps(bps: Long) = String.format("%.1f", bps * 8 / 1_000_000.0)
-                    fun mb(b: Long) = String.format("%.1f", b / 1_000_000.0)
-                    TunnelState.log(
-                        "INFO",
-                        "DIAG down ${mbps(TunnelState.downBps.value)} Mbps " +
-                            "up ${mbps(TunnelState.upBps.value)} Mbps · " +
-                            "total ↓${mb(TunnelState.downTotal.value)}MB " +
-                            "↑${mb(TunnelState.upTotal.value)}MB · " +
-                            "engine=${EngineManager.isEngineAlive()} tun=${EngineManager.isTunAlive()}",
-                    )
-                }
             }
             TunnelState.downBps.value = 0
             TunnelState.upBps.value = 0
@@ -263,7 +249,13 @@ class NexVpnService : VpnService() {
             Intent(this, NexVpnService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification: Notification = Notification.Builder(this, CHANNEL_ID)
+        @Suppress("DEPRECATION")
+        val builder = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
+        val notification: Notification = builder
             .setContentTitle("NexTunnel connected")
             .setContentText(name)
             .setSmallIcon(R.drawable.ic_tabler_shield_lock)
