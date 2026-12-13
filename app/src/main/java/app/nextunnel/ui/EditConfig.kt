@@ -418,7 +418,7 @@ fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClic
     ) {
         Text(
             label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else NexColors.TextSecondary,
+            color = if (selected) NexColors.OnAccent else NexColors.TextSecondary,
             maxLines = 1,
         )
     }

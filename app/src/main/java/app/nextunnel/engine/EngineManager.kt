@@ -9,8 +9,12 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.update
 
-data class LogLine(val level: String, val time: String, val message: String)
+data class LogLine(val level: String, val time: String, val message: String, val id: Long = nextLogId.incrementAndGet())
+
+private val nextLogId = AtomicLong()
 
 object TunnelState {
     val connected = MutableStateFlow(false)
@@ -26,7 +30,8 @@ object TunnelState {
 
     fun log(level: String, message: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        logs.value = (logs.value + LogLine(level, time, message)).takeLast(1000)
+        val entry = LogLine(level, time, message)
+        logs.update { (it + entry).takeLast(1000) }
     }
 
     fun clearLogs() { logs.value = emptyList() }

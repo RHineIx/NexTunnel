@@ -38,11 +38,25 @@ class NexVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             else -> {
+                // App, boot receiver and tile can all request start. Reserve the
+                // connecting state before the worker runs to reject duplicate starts.
+                if (TunnelState.connected.value || TunnelState.connecting.value || reconnecting) {
+                    return START_STICKY
+                }
+                TunnelState.connecting.value = true
                 userStopped = false
                 reconnectAttempts = 0 // fresh user-initiated connect
                 // Engine startup waits for the SOCKS port: keep it off
                 // the main thread or the UI freezes (ANR).
-                Thread { startTunnel() }.apply { isDaemon = true; start() }
+                Thread {
+                    try {
+                        startTunnel()
+                    } catch (e: Exception) {
+                        TunnelState.log("ERROR", "VPN startup failed: ${e.message}")
+                        stopTunnel()
+                        stopSelf()
+                    }
+                }.apply { isDaemon = true; start() }
             }
         }
         return START_STICKY
@@ -54,6 +68,7 @@ class NexVpnService : VpnService() {
         val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
         if (config == null) {
             TunnelState.log("ERROR", "No config selected")
+            TunnelState.connecting.value = false
             stopSelf()
             return
         }
@@ -115,8 +130,8 @@ class NexVpnService : VpnService() {
             stopSelf()
             return
         }
-        TunnelState.connecting.value = false
         TunnelState.connected.value = true
+        TunnelState.connecting.value = false
         TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
         if (Settings.getBool(this, "checkUdp", true)) {
             Thread {

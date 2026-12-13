@@ -59,6 +59,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -77,6 +78,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -128,6 +131,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -226,7 +230,6 @@ fun NexTunnelApp() {
     remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
     val logs by TunnelState.logs.collectAsState()
 
-    val hazeState = rememberHazeState()
     val inputFocus = remember { InputFocusState() }
     val imeVisible = WindowInsets.isImeVisible
     val dismissInput = rememberDismissInput(inputFocus, imeVisible)
@@ -235,6 +238,9 @@ fun NexTunnelApp() {
         perAppPickerOpen -> "apps"
         else -> tab.name
     }
+    // A new capture graph for each destination: never sample the outgoing page.
+    val hazeState = key(screen) { rememberHazeState() }
+    val activeScreen = screen
     BackHandler(enabled = inputFocus.hasFocus || imeVisible || screen != Tab.Home.name) {
         if (!dismissInput()) {
             editing = false
@@ -271,6 +277,11 @@ fun NexTunnelApp() {
                     },
                     label = "screen",
                 ) { screen ->
+                    val active = screen == activeScreen
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalHazeState provides (if (active) hazeState else null),
+                        LocalPageActive provides active,
+                    ) {
                     when {
                         screen == "edit" -> EditConfigScreen(
                             initial = editingConfig,
@@ -345,6 +356,7 @@ fun NexTunnelApp() {
                             },
                         )
                     }
+                    }
                 }
             }
             // Match the fade to the floating bar's measured bounds, including
@@ -411,7 +423,7 @@ private fun HomeScreen(
                     text = buildAnnotatedString {
                         append("Ne")
                         // Fixed launcher-brand mint; independent of theme accent.
-                        withStyle(SpanStyle(color = Color(0xFF5FD3A5))) { append("x") }
+                        withStyle(SpanStyle(color = NexColors.BrandMint)) { append("x") }
                         append("Tunnel")
                     },
                     fontSize = 24.sp,
@@ -531,7 +543,7 @@ private fun HomeScreen(
                         if (connected) NexColors.SurfaceVariant else NexColors.Accent,
                         tween(350), label = "btnColor",
                     ).value,
-                    contentColor = if (connected) NexColors.TextPrimary else Color.White,
+                    contentColor = if (connected) NexColors.TextPrimary else NexColors.OnAccent,
                 ),
             ) {
                 Icon(painterResource(R.drawable.ic_tabler_power), null, modifier = Modifier.size(20.dp))
@@ -1048,10 +1060,30 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
     var captureDebug by remember { mutableStateOf(false) }
     var frozen by remember { mutableStateOf<List<LogLine>?>(null) }
     var levelFilter by remember { mutableStateOf<String?>(null) }
+    var followLatest by remember { mutableStateOf(true) }
+    val listState = rememberLazyListState()
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
     val source = frozen ?: logs
     val visible = source.filter { entry ->
         (levelFilter == null || entry.level == levelFilter) &&
             (captureDebug || entry.level != "DEBUG")
+    }
+    // User dragging suspends auto-follow. Returning to the last row restores it.
+    LaunchedEffect(dragging) {
+        if (dragging) followLatest = false
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { Triple(listState.isScrollInProgress, listState.canScrollForward, dragging) }
+            .collect { (scrolling, canScrollForward, isDragging) ->
+                if (isDragging) followLatest = false
+                else if (!scrolling && !canScrollForward) followLatest = true
+            }
+    }
+    LaunchedEffect(visible.lastOrNull()?.id, visible.size, followLatest, frozen, dragging) {
+        if (followLatest && frozen == null && !dragging && visible.isNotEmpty()) {
+            // Use a single jump to the latest row; don't fight the reader's gesture.
+            listState.scrollToItem(visible.lastIndex)
+        }
     }
     fun logsText() = visible.joinToString("\n") { "${it.time} ${it.level} ${it.message}" }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -1072,7 +1104,10 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 title = "Proxy logs",
                 sideWidth = 96.dp,
                 leading = {
-                    IconButton(onClick = { frozen = if (frozen == null) logs else null }) {
+                    IconButton(onClick = {
+                        if (frozen == null) frozen = logs
+                        else { frozen = null; followLatest = true }
+                    }) {
                         Icon(
                             painterResource(
                                 if (frozen != null) R.drawable.ic_tabler_player_play
@@ -1101,22 +1136,31 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Capture DEBUG details", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Debug logs", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("Local time", fontSize = 12.sp, color = NexColors.TextSecondary)
                 }
-                NexSwitch(captureDebug) { captureDebug = it }
+                NexSwitch(captureDebug) { captureDebug = it; followLatest = true }
             }
             Spacer(Modifier.height(16.dp))
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Shown: ${visible.size} · Retained: ${source.size}",
                     fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     modifier = Modifier.weight(1f),
                 )
+                val live = frozen == null && followLatest && !dragging && !listState.canScrollForward
+                val liveColor by animateColorAsState(
+                    if (live) NexColors.Teal else NexColors.TextSecondary,
+                    tween(160, easing = NexMotionEasing), label = "liveColor",
+                )
                 Text(
                     if (frozen != null) "PAUSED" else "LIVE",
+                    modifier = Modifier.motionClickable {
+                        frozen = null
+                        followLatest = true
+                    }.padding(horizontal = 8.dp, vertical = 4.dp),
                     fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
-                    color = if (frozen != null) NexColors.Amber else NexColors.Teal,
+                    color = liveColor,
                 )
             }
             Spacer(Modifier.height(10.dp))
@@ -1129,13 +1173,13 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(animateColorAsState(if (active) NexColors.Accent else NexColors.SurfaceVariant, tween(180, easing = NexMotionEasing), label = "logFilter").value)
-                            .motionClickable { levelFilter = if (active) null else level }
+                            .motionClickable { levelFilter = if (active) null else level; followLatest = true }
                             .padding(horizontal = 4.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             "$level $count", fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (active) Color.White else NexColors.TextSecondary,
+                            color = if (active) NexColors.OnAccent else NexColors.TextSecondary,
                         )
                     }
                 }
@@ -1154,23 +1198,12 @@ private fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     Text("No recorded events yet", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                val listState = rememberLazyListState()
-                LaunchedEffect(visible.size, visible.lastOrNull(), frozen) {
-                    if (frozen == null) {
-                        // Do not animate across hundreds of rows when opening Logs.
-                        if (visible.lastIndex - listState.firstVisibleItemIndex > 24) {
-                            listState.scrollToItem(visible.lastIndex)
-                        } else {
-                            listState.animateScrollToItem(visible.lastIndex)
-                        }
-                    }
-                }
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     state = listState,
                     contentPadding = PaddingValues(top = 10.dp, bottom = navClearance),
                 ) {
-                    items(visible) { entry ->
+                    items(visible, key = { it.id }) { entry ->
                         Row(modifier = Modifier.padding(vertical = 5.dp)) {
                             Text(
                                 entry.level, fontSize = 11.sp, fontWeight = FontWeight.Bold,
@@ -1669,7 +1702,7 @@ fun PrimaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().height(56.dp).pressFeedback(press),
         shape = RoundedCornerShape(20.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = NexColors.Accent, contentColor = Color.White,
+            containerColor = NexColors.Accent, contentColor = NexColors.OnAccent,
         ),
     ) {
         Icon(painterResource(icon), null, modifier = Modifier.size(19.dp))

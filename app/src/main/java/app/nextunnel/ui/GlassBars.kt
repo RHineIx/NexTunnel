@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -43,6 +44,7 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 
 internal val LocalBottomNavClearance = compositionLocalOf { 112.dp }
+internal val LocalPageActive = compositionLocalOf { true }
 
 private val GlassEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 private val HeaderMaskFade = 32.dp
@@ -75,6 +77,7 @@ internal fun GlassScrollPage(
     }
 
     val backdropHeight = headerHeight + HeaderOverscan
+    val active = LocalPageActive.current
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -90,14 +93,17 @@ internal fun GlassScrollPage(
             Spacer(Modifier.height(backdropHeight + HeaderContentGap))
             content()
         }
-        HeaderBackdrop(
-            modifier = Modifier.align(Alignment.TopCenter),
-            height = backdropHeight,
-        )
+        if (active) {
+            HeaderBackdrop(
+                modifier = Modifier.align(Alignment.TopCenter),
+                height = backdropHeight,
+            )
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .graphicsLayer { alpha = if (active) 1f else 0f }
                 .onSizeChanged { headerHeightPx = it.height }
                 .statusBarsPadding()
                 .padding(horizontal = 18.dp),
@@ -117,8 +123,10 @@ internal fun CompactScreenTitle(
     leading: @Composable RowScope.() -> Unit = {},
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
+    val active = LocalPageActive.current
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight),
+        modifier = Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight)
+            .graphicsLayer { alpha = if (active) 1f else 0f },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
