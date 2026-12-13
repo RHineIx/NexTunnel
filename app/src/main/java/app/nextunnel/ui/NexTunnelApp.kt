@@ -1337,6 +1337,22 @@ private fun SettingsScreen(
             ToggleRow("Start after device reboot", startOnBoot) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
+            val batteryExempt = remember {
+                val pm = context.getSystemService(android.os.PowerManager::class.java)
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }
+            ToggleRow("Ignore battery optimizations", batteryExempt) {
+                if (!batteryExempt) {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:" + context.packageName),
+                            ),
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("DNS") {
