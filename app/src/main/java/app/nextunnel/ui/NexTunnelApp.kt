@@ -189,6 +189,34 @@ fun NexTunnelApp() {
     }
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     fun persist() = ConfigStore.save(context, configs.toList())
+
+    // Import from an opened .nex file or nex:// link.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val activity = context as? android.app.Activity ?: return@LaunchedEffect
+        val uri = activity.intent?.data ?: return@LaunchedEffect
+        activity.intent.data = null
+        val imported = withContext(Dispatchers.IO) {
+            runCatching {
+                if (uri.scheme == "nex") {
+                    listOfNotNull(app.nextunnel.engine.NexFile.fromLink(uri.toString()))
+                } else {
+                    val bytes = context.contentResolver.openInputStream(uri)?.readBytes()
+                        ?: ByteArray(0)
+                    if (app.nextunnel.engine.NexFile.isNexFile(bytes))
+                        app.nextunnel.engine.NexFile.importAll(bytes)
+                    else parseImportText(String(bytes, Charsets.UTF_8))
+                }
+            }.getOrDefault(emptyList())
+        }
+        if (imported.isNotEmpty()) {
+            configs.addAll(imported)
+            persist()
+            selectedId = imported.first().id
+            Settings.putLong(context, "selectedId", imported.first().id)
+            tab = Tab.Configs
+            TunnelState.log("INFO", "Imported ${imported.size} config(s)")
+        }
+    }
     fun select(config: TunnelConfig) {
         selectedId = config.id
         Settings.putLong(context, "selectedId", config.id)
@@ -818,7 +846,7 @@ private fun ConfigsScreen(
                 DialogInputScope {
                 Column {
                     Text(
-                        "Paste one or more vless:// vmess:// trojan:// ss:// ssh:// links, one per line.",
+                        "Paste one or more nex:// vless:// vmess:// trojan:// ss:// ssh:// links, one per line.",
                         fontSize = 13.sp, color = NexColors.TextSecondary,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -826,7 +854,7 @@ private fun ConfigsScreen(
                         enabled = importOpen,
                         value = importText,
                         onValueChange = { importText = it; importError = "" },
-                        placeholder = { Text("vless://…", color = NexColors.TextSecondary) },
+                        placeholder = { Text("nex://…", color = NexColors.TextSecondary) },
                         isError = importError.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().height(130.dp).trackInputFocus(),
                         colors = nexTextFieldColors(),
@@ -885,7 +913,7 @@ private fun ConfigsScreen(
     }
 
     NexAnimatedDialog(qrTarget) { target, motion ->
-        val link = remember(target) { LinkParser.toLink(target) }
+        val link = remember(target) { app.nextunnel.engine.NexFile.toLink(target, target.locked, target.expiresAt) }
         val qrBitmap = remember(link) { encodeQr(link) }
         AlertDialog(
             modifier = motion,
@@ -1025,7 +1053,7 @@ private fun ConfigsScreen(
                             )))
                         }
                         ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
-                            clipboard.setText(AnnotatedString(LinkParser.toLink(config)))
+                            clipboard.setText(AnnotatedString(app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt)))
                             TunnelState.log("INFO", "Link copied: ${config.name}")
                         }
                         ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }

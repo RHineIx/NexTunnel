@@ -52,7 +52,7 @@ import java.util.UUID
  * Full config editor (DarkTunnel-style customization):
  * every protocol field is editable, TLS can be disabled (security none ->
  * legacy core), Reality/TLS run on the modern core, SSH inject + DNSTT
- * fields included, plus raw Xray JSON override and JSON export.
+ * fields included, plus .nex export (lock/expiry).
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable

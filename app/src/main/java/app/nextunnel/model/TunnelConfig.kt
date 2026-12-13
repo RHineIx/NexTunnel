@@ -58,8 +58,6 @@ data class TunnelConfig(
     val muxEnabled: Boolean = false,
     val bufferSize: Int = 32768, // ssh copy buffer
     val injectPort: Int = 0, // ssh: dial this port for injection instead of ssh port
-    // custom raw xray json (optional)
-    val rawJson: String = "",
     // .nex file protection
     val locked: Boolean = false,
     val expiresAt: Long = 0L, // epoch ms, 0 = never
