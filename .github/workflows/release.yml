@@ -52,7 +52,7 @@ jobs:
       - name: Set up Android SDK 36
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018"
 
       # The legacy engine (Xray v1.8.4, security=none) must stay on Go 1.21;
       # everything else builds with Go 1.27.5 (see tools/build-engines.sh).
@@ -66,7 +66,7 @@ jobs:
         shell: bash
         run: echo "GO121=$(command -v go)" >> "$GITHUB_ENV"
 
-      - name: Set up Go 1.27.5 (modern, ssh, dnstt, tun2socks engines)
+      - name: Set up Go 1.27.5 (modern, ssh, dnstt engines)
         uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
@@ -76,8 +76,10 @@ jobs:
         shell: bash
         run: echo "GO127=$(command -v go)" >> "$GITHUB_ENV"
 
-      - name: Build the five arm64 engine binaries
+      - name: Build the arm64 engine binaries
         shell: bash
+        env:
+          NDK: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: tools/build-engines.sh
 
       - name: Set up Gradle

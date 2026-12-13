@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the five NexTunnel engine binaries into app/src/main/jniLibs/arm64-v8a/.
+# Build the NexTunnel engine binaries into app/src/main/jniLibs/arm64-v8a/.
 # They are gitignored (85 MB); a fresh clone needs this before assembleDebug.
 #
 # Toolchains:
@@ -31,7 +31,21 @@ build "$GO127" ssh       libnexssh.so
 # dnstt-client package, pinned in engine/dnstt/go.mod.
 build "$GO127" dnstt     libnexdnstt.so     "" \
   "www.bamsoftware.com/git/dnstt.git/dnstt-client"
-build "$GO127" tun2socks libnextun2socks.so
+# hev-socks5-tunnel: C/lwIP tun2socks, built as a JNI shared library
+# with the Android NDK (override with NDK=/path/to/ndk). Pinned source
+# is cloned next to the repo if HEV_SRC is not set.
+HEV_SRC="${HEV_SRC:-}"
+if [ -z "$HEV_SRC" ]; then
+  HEV_SRC="$(mktemp -d)/hev-socks5-tunnel"
+  git clone --recursive --depth 1 \
+    https://github.com/heiher/hev-socks5-tunnel.git "$HEV_SRC"
+fi
+HEV_BUILD="$(mktemp -d)"
+ln -s "$HEV_SRC" "$HEV_BUILD/jni"
+echo "==> libhev-socks5-tunnel.so  (hev-socks5-tunnel, NDK)"
+(cd "$HEV_BUILD" && "${NDK:?set NDK=/path/to/android-ndk}/ndk-build" \
+  APP_ABI=arm64-v8a -j"$(nproc)" >/dev/null)
+cp "$HEV_BUILD/libs/arm64-v8a/libhev-socks5-tunnel.so" "$OUT/"
 
 ls -lh "$OUT"
 echo "Engines built. Now: ./gradlew assembleDebug"
