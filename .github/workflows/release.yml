@@ -1,0 +1,138 @@
+name: Build and publish release (arm64)
+
+# Push a version tag to build the arm64 APK and publish a GitHub Release:
+#   git tag v1.2.6 && git push origin v1.2.6
+# The tag (without the leading "v") becomes versionName, and versionCode is
+# derived from it (major*10000 + minor*100 + patch), so tags must increase.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # needed to create the GitHub Release
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build arm64 APK and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+
+      - name: Derive version from the tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+].*)?$ ]]; then
+            echo "::error::Tag '$TAG' is not a version tag like v1.2.6"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
+          PATCH="${PATCH%%[-+]*}"
+          VERSION_CODE=$((10#$MAJOR * 10000 + 10#$MINOR * 100 + 10#$PATCH))
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "Building NexTunnel $VERSION (versionCode $VERSION_CODE) for arm64-v8a"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK 36
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
+
+      # The legacy engine (Xray v1.8.4, security=none) must stay on Go 1.21;
+      # everything else builds with Go 1.27.5 (see tools/build-engines.sh).
+      - name: Set up Go 1.21 (legacy engine)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.21"
+          cache: false
+
+      - name: Remember the Go 1.21 binary
+        shell: bash
+        run: echo "GO121=$(command -v go)" >> "$GITHUB_ENV"
+
+      - name: Set up Go 1.27.5 (modern, ssh, dnstt, tun2socks engines)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: engine/*/go.sum
+
+      - name: Remember the Go 1.27.5 binary
+        shell: bash
+        run: echo "GO127=$(command -v go)" >> "$GITHUB_ENV"
+
+      - name: Build the five arm64 engine binaries
+        shell: bash
+        run: tools/build-engines.sh
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build the release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Maven Central rate-limits CI runners (HTTP 429) while downloading
+          # dependencies; retry a few times with backoff before giving up.
+          attempt=1
+          until ./gradlew assembleRelease --max-workers=2 \
+              -PappVersionName="$VERSION" \
+              -PappVersionCode="$VERSION_CODE"; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::Gradle build failed after $attempt attempts"
+              exit 1
+            fi
+            echo "Build attempt $attempt failed; retrying in $((attempt * 60))s..."
+            sleep $((attempt * 60))
+            attempt=$((attempt + 1))
+          done
+
+      - name: Package and verify the arm64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          # Fail the release if any engine binary is missing from the APK.
+          ENGINES="$(unzip -l "$APK" | grep -c 'lib/arm64-v8a/libnex[a-z0-9]*\.so' || true)"
+          echo "Engine binaries inside the APK: $ENGINES"
+          if [ "$ENGINES" -ne 5 ]; then
+            echo "::error::Expected 5 engine binaries in lib/arm64-v8a, found $ENGINES"
+            unzip -l "$APK" | grep 'lib/' || true
+            exit 1
+          fi
+          mkdir -p dist
+          cp "$APK" "dist/NexTunnel-$TAG-arm64-v8a.apk"
+          (cd dist && sha256sum "NexTunnel-$TAG-arm64-v8a.apk" > "NexTunnel-$TAG-arm64-v8a.apk.sha256")
+          ls -lh dist
+
+      - name: Publish the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-running for the same tag: replace the assets in place.
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "NexTunnel $TAG" \
+              --generate-notes
+          fi
+          echo "Published: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG"

@@ -1,0 +1,473 @@
+package app.nextunnel.ui
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.nextunnel.R
+import app.nextunnel.data.Settings
+import app.nextunnel.engine.ConfigBuilder
+import app.nextunnel.model.Protocol
+import app.nextunnel.model.Security
+import app.nextunnel.model.TunnelConfig
+import java.util.UUID
+
+/**
+ * Full config editor (DarkTunnel-style customization):
+ * every protocol field is editable, TLS can be disabled (security none ->
+ * legacy core), Reality/TLS run on the modern core, SSH inject + DNSTT
+ * fields included, plus raw Xray JSON override and JSON export.
+ */
+@Composable
+fun EditConfigScreen(
+    initial: TunnelConfig?,
+    onSave: (TunnelConfig) -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var protocol by remember { mutableStateOf(initial?.protocol ?: Protocol.VLESS) }
+    var security by remember { mutableStateOf(initial?.security ?: Security.NONE) }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var server by remember { mutableStateOf(initial?.server ?: "") }
+    var port by remember { mutableStateOf((initial?.port ?: 443).toString()) }
+    var uuid by remember { mutableStateOf(initial?.uuid ?: "") }
+    var password by remember { mutableStateOf(initial?.password ?: "") }
+    var username by remember { mutableStateOf(initial?.username ?: "") }
+    var privateKey by remember { mutableStateOf(initial?.privateKey ?: "") }
+    var network by remember { mutableStateOf(initial?.network ?: "tcp") }
+    var sni by remember { mutableStateOf(initial?.sni ?: "") }
+    var host by remember { mutableStateOf(initial?.host ?: "") }
+    var path by remember { mutableStateOf(initial?.path ?: "") }
+    var serviceName by remember { mutableStateOf(initial?.serviceName ?: "") }
+    var flow by remember { mutableStateOf(initial?.flow ?: "") }
+    var fingerprint by remember { mutableStateOf(initial?.fingerprint ?: "chrome") }
+    var publicKey by remember { mutableStateOf(initial?.publicKey ?: "") }
+    var shortId by remember { mutableStateOf(initial?.shortId ?: "") }
+    var spiderX by remember { mutableStateOf(initial?.spiderX ?: "") }
+    var alterId by remember { mutableStateOf((initial?.alterId ?: 0).toString()) }
+    var method by remember { mutableStateOf(initial?.method ?: "aes-256-gcm") }
+    var encryption by remember {
+        mutableStateOf(initial?.encryption ?: if (protocol == Protocol.VMESS) "auto" else "none")
+    }
+    var injectMode by remember { mutableStateOf(initial?.injectMode ?: "direct") }
+    var payload by remember { mutableStateOf(initial?.payload ?: "") }
+    var proxyHost by remember { mutableStateOf(initial?.proxyHost ?: "") }
+    var proxyPort by remember { mutableStateOf(if ((initial?.proxyPort ?: 0) > 0) initial!!.proxyPort.toString() else "") }
+    var injectPort by remember { mutableStateOf(if ((initial?.injectPort ?: 0) > 0) initial!!.injectPort.toString() else "") }
+    var bufferSize by remember { mutableStateOf((initial?.bufferSize ?: 32768).toString()) }
+    var dnsttDomain by remember { mutableStateOf(initial?.dnsttDomain ?: "") }
+    var dnsttPubKey by remember { mutableStateOf(initial?.dnsttPubKey ?: "") }
+    var dnsServer by remember { mutableStateOf(initial?.dnsServer ?: "8.8.8.8:53") }
+    var allowInsecure by remember { mutableStateOf(initial?.allowInsecure ?: false) }
+    var alpn by remember { mutableStateOf(initial?.alpn ?: "h2,http/1.1") }
+    var headerType by remember { mutableStateOf(initial?.headerType ?: "none") }
+    var muxEnabled by remember { mutableStateOf(initial?.muxEnabled ?: false) }
+    var rawJson by remember { mutableStateOf(initial?.rawJson ?: "") }
+    var error by remember { mutableStateOf("") }
+
+    val isSsh = protocol == Protocol.SSH || protocol == Protocol.SSH_DNSTT
+
+    fun build(): TunnelConfig {
+        val detail = when {
+            protocol == Protocol.SSH_DNSTT -> "SSH + DNSTT"
+            protocol == Protocol.SSH -> "SSH · $injectMode"
+            protocol == Protocol.SHADOWSOCKS -> method
+            else -> "$network · ${security.label}"
+        }
+        return TunnelConfig(
+            id = initial?.id ?: System.currentTimeMillis(),
+            name = name.ifBlank { "${protocol.label} ${server.trim()}" },
+            server = server.trim(),
+            port = port.toIntOrNull() ?: 443,
+            protocol = protocol,
+            security = if (isSsh) Security.NONE else security,
+            detail = detail,
+            pingMs = initial?.pingMs ?: 0,
+            uuid = uuid.trim(), password = password, username = username.trim(),
+            privateKey = privateKey,
+            network = network, sni = sni.trim(), host = host.trim(), path = path.trim(),
+            serviceName = serviceName.trim(), flow = flow.trim(),
+            fingerprint = fingerprint, publicKey = publicKey.trim(),
+            shortId = shortId.trim(), spiderX = spiderX.trim(),
+            alterId = alterId.toIntOrNull() ?: 0, method = method, encryption = encryption,
+            injectMode = injectMode, payload = payload,
+            proxyHost = proxyHost.trim(), proxyPort = proxyPort.toIntOrNull() ?: 0,
+            dnsttDomain = dnsttDomain.trim(), dnsttPubKey = dnsttPubKey.trim(),
+            dnsServer = dnsServer.trim().ifBlank { "8.8.8.8:53" },
+            allowInsecure = allowInsecure, alpn = alpn.trim(), headerType = headerType,
+            muxEnabled = muxEnabled, bufferSize = bufferSize.toIntOrNull() ?: 32768,
+            injectPort = injectPort.toIntOrNull() ?: 0,
+            rawJson = rawJson.trim(),
+        )
+    }
+
+    fun validate(): String {
+        if (rawJson.isNotBlank()) {
+            return try {
+                org.json.JSONObject(rawJson); ""
+            } catch (e: Exception) { "Raw JSON is not valid JSON." }
+        }
+        if (server.isBlank()) return "Server is required."
+        val p = port.toIntOrNull()
+        if (p == null || p !in 1..65535) return "Port must be 1–65535."
+        when (protocol) {
+            Protocol.VLESS, Protocol.VMESS -> {
+                if (uuid.isBlank()) return "UUID is required (tap the dice to generate one)."
+                runCatching { UUID.fromString(uuid.trim()) }
+                    .onFailure { return "UUID format is invalid." }
+            }
+            Protocol.TROJAN, Protocol.SHADOWSOCKS ->
+                if (password.isBlank()) return "Password is required."
+            Protocol.SSH, Protocol.SSH_DNSTT -> {
+                if (username.isBlank()) return "SSH username is required."
+                if (password.isBlank() && privateKey.isBlank())
+                    return "SSH password or private key is required."
+            }
+        }
+        if (!isSsh && security == Security.REALITY && publicKey.isBlank())
+            return "Reality public key (pbk) is required."
+        if (protocol == Protocol.SSH_DNSTT && (dnsttDomain.isBlank() || dnsttPubKey.isBlank()))
+            return "DNSTT domain and public key are required."
+        return ""
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            val cfg = build()
+            val json = if (isSsh) ConfigBuilder.sshJson(cfg, Settings.getInt(context, "localPort", 10808), false)
+            else ConfigBuilder.xrayJson(cfg, Settings.getInt(context, "localPort", 10808), false)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+            }
+            Text(
+                if (initial == null) "New config" else "Edit config",
+                fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+
+        // Protocol picker chips
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Protocol.entries.take(3).forEach { item ->
+                Chip(item.label, protocol == item, Modifier.weight(1f)) {
+                    protocol = item
+                    if (item == Protocol.VMESS && encryption == "none") encryption = "auto"
+                    if (item == Protocol.VLESS && encryption == "auto") encryption = "none"
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Protocol.entries.drop(3).forEach { item ->
+                Chip(item.label, protocol == item, Modifier.weight(1f)) { protocol = item }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        SectionCard("Server") {
+            NexField("NAME", name, { name = it })
+            NexField("SERVER / ADDRESS", server, { server = it })
+            NexField("PORT", port, { port = it.filter(Char::isDigit) }, KeyboardType.Number)
+        }
+        Spacer(Modifier.height(14.dp))
+
+        SectionCard("Credentials") {
+            when (protocol) {
+                Protocol.VLESS, Protocol.VMESS -> {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            NexField("UUID", uuid, { uuid = it })
+                        }
+                        IconButton(onClick = { uuid = UUID.randomUUID().toString() }) {
+                            Icon(
+                                painterResource(R.drawable.ic_tabler_dice_5), "Generate UUID",
+                                tint = NexColors.AccentSoft,
+                            )
+                        }
+                    }
+                    if (protocol == Protocol.VMESS) {
+                        NexField("ALTER ID", alterId, { alterId = it.filter(Char::isDigit) }, KeyboardType.Number)
+                        DropdownRow(
+                            "ENCRYPTION (SCY)", encryption,
+                            listOf("auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"),
+                        ) { encryption = it }
+                    } else {
+                        NexField("ENCRYPTION", encryption, { encryption = it })
+                        DropdownRow(
+                            "FLOW", flow.ifBlank { "(none)" },
+                            listOf("(none)", "xtls-rprx-vision", "xtls-rprx-vision-udp443"),
+                        ) { flow = if (it == "(none)") "" else it }
+                    }
+                }
+                Protocol.TROJAN -> NexField("PASSWORD", password, { password = it }, password = true)
+                Protocol.SHADOWSOCKS -> {
+                    DropdownRow(
+                        "METHOD", method,
+                        listOf(
+                            "aes-256-gcm", "aes-128-gcm", "chacha20-poly1305",
+                            "xchacha20-poly1305", "2022-blake3-aes-256-gcm",
+                            "2022-blake3-aes-128-gcm", "2022-blake3-chacha20-poly1305", "none",
+                        ),
+                    ) { method = it }
+                    NexField("PASSWORD", password, { password = it }, password = true)
+                }
+                Protocol.SSH, Protocol.SSH_DNSTT -> {
+                    NexField("USERNAME", username, { username = it })
+                    NexField("PASSWORD", password, { password = it }, password = true)
+                    NexField("PRIVATE KEY (OPTIONAL, PEM)", privateKey, { privateKey = it }, singleLine = false)
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        if (!isSsh) {
+            SectionCard("Transport") {
+                DropdownRow(
+                    "NETWORK", network,
+                    listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade"),
+                ) { network = it }
+                when (network) {
+                    "tcp" -> {
+                        DropdownRow("HEADER TYPE", headerType, listOf("none", "http")) { headerType = it }
+                        if (headerType == "http") {
+                            NexField("HOST", host, { host = it })
+                            NexField("PATH", path, { path = it })
+                        }
+                    }
+                    "ws", "xhttp", "httpupgrade" -> {
+                        NexField("HOST", host, { host = it })
+                        NexField("PATH", path, { path = it })
+                    }
+                    "grpc" -> NexField("SERVICE NAME", serviceName, { serviceName = it })
+                }
+                ToggleRow("Mux (multiplex)", muxEnabled) { muxEnabled = it }
+            }
+            Spacer(Modifier.height(14.dp))
+
+            SectionCard("Security / TLS") {
+                // Explicit TLS on/off, as requested: off = security none.
+                ToggleRow(
+                    "Enable TLS",
+                    security != Security.NONE,
+                ) { on -> security = if (on) Security.TLS else Security.NONE }
+                Text(
+                    if (security == Security.NONE)
+                        "TLS disabled → security=none, runs on the legacy core (for no-TLS servers)."
+                    else "TLS enabled → runs on the modern core.",
+                    fontSize = 12.sp, color = NexColors.TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("none", security == Security.NONE, Modifier.weight(1f)) { security = Security.NONE }
+                    Chip("tls", security == Security.TLS, Modifier.weight(1f)) { security = Security.TLS }
+                    Chip("reality", security == Security.REALITY, Modifier.weight(1f)) { security = Security.REALITY }
+                }
+                if (security != Security.NONE) {
+                    NexField("SNI / SERVER NAME", sni, { sni = it })
+                    DropdownRow(
+                        "FINGERPRINT (uTLS)", fingerprint,
+                        listOf("chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"),
+                    ) { fingerprint = it }
+                    if (security == Security.TLS) {
+                        NexField("ALPN", alpn, { alpn = it })
+                        ToggleRow("Allow insecure (skip cert verify)", allowInsecure) { allowInsecure = it }
+                    }
+                    if (security == Security.REALITY) {
+                        NexField("REALITY PUBLIC KEY (PBK)", publicKey, { publicKey = it })
+                        NexField("REALITY SHORT ID (SID)", shortId, { shortId = it })
+                        NexField("SPIDER X (SPX, OPTIONAL)", spiderX, { spiderX = it })
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        } else {
+            SectionCard("Inject") {
+                DropdownRow(
+                    "MODE", injectMode,
+                    listOf("direct", "payload", "sni", "payload_sni"),
+                ) { injectMode = it }
+                if (injectMode.contains("payload")) {
+                    NexField("PAYLOAD", payload, { payload = it }, singleLine = false)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("[host]", "[port]", "[crlf]", "[ua]").forEach { token ->
+                            Chip(token, false) { payload += token }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Chip("Preset: GET http://[host]/ HTTP/1.1[crlf]Host: [host][crlf][crlf]", false) {
+                        payload = "GET http://[host]/ HTTP/1.1[crlf]Host: [host][crlf][crlf]"
+                    }
+                }
+                if (injectMode.contains("sni")) {
+                    NexField("SNI (TLS WRAP)", sni, { sni = it })
+                }
+                NexField("INJECT PORT (OPTIONAL)", injectPort, { injectPort = it.filter(Char::isDigit) }, KeyboardType.Number)
+                NexField("BUFFER SIZE", bufferSize, { bufferSize = it.filter(Char::isDigit) }, KeyboardType.Number)
+                NexField("PROXY HOST (HTTP CONNECT, OPTIONAL)", proxyHost, { proxyHost = it })
+                NexField("PROXY PORT", proxyPort, { proxyPort = it.filter(Char::isDigit) }, KeyboardType.Number)
+            }
+            Spacer(Modifier.height(14.dp))
+            if (protocol == Protocol.SSH_DNSTT) {
+                SectionCard("DNSTT") {
+                    NexField("DNSTT DOMAIN", dnsttDomain, { dnsttDomain = it })
+                    NexField("DNSTT PUBLIC KEY", dnsttPubKey, { dnsttPubKey = it })
+                    NexField("DNS SERVER (HOST:PORT)", dnsServer, { dnsServer = it })
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+
+        SectionCard("Advanced") {
+            NexField(
+                "RAW XRAY JSON (OPTIONAL — OVERRIDES EVERYTHING)",
+                rawJson, { rawJson = it }, singleLine = false,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SecondaryButton(R.drawable.ic_tabler_file_export, "Export JSON file") {
+                        exportJsonLauncher.launch("${name.ifBlank { "nextunnel-config" }}.json")
+                    }
+                }
+            }
+        }
+
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(14.dp))
+            Text(error, color = Color(0xFFF87171), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton(R.drawable.ic_tabler_device_floppy, "Save config") {
+            error = validate()
+            if (error.isBlank()) onSave(build())
+        }
+        Spacer(Modifier.height(22.dp))
+    }
+}
+
+@Composable
+fun SectionCard(title: String, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(NexColors.Surface)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+        Text(
+            title.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold,
+            color = NexColors.AccentSoft,
+        )
+        Spacer(Modifier.height(6.dp))
+        content()
+    }
+}
+
+@Composable
+fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) NexColors.Accent else NexColors.SurfaceVariant)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color.White else NexColors.TextSecondary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun DropdownRow(label: String, value: String, options: List<String>, onSelect: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Spacer(Modifier.height(12.dp))
+    FieldLabel(label)
+    Box {
+        // Custom field look: a readOnly OutlinedTextField swallows the
+        // click, so the dropdown never opened. This row is clickable.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(NexColors.Background)
+                .border(1.dp, NexColors.Border, RoundedCornerShape(14.dp))
+                .clickable { open = true }
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(value, fontSize = 16.sp, modifier = Modifier.weight(1f))
+            Icon(
+                painterResource(R.drawable.ic_tabler_chevron_down), null,
+                tint = NexColors.TextSecondary,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option) },
+                    onClick = { onSelect(option); open = false },
+                )
+            }
+        }
+    }
+}

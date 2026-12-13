@@ -1,0 +1,119 @@
+package app.nextunnel.ui
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+
+enum class ThemeMode { System, Light, Dark }
+
+/**
+ * Monochrome slate palette in the style of the reference screenshots:
+ * near-black background, one large soft card, pale slate-blue switches.
+ * Values are snapshot state so the theme sheet can restyle the whole UI.
+ */
+object NexColors {
+    var Background by mutableStateOf(Color(0xFF0A0B0E))
+    var Surface by mutableStateOf(Color(0xFF15181F))
+    var SurfaceVariant by mutableStateOf(Color(0xFF1E222B))
+    var Circle by mutableStateOf(Color(0xFF232730))
+    var Border by mutableStateOf(Color(0xFF262B35))
+    var TextPrimary by mutableStateOf(Color(0xFFF2F4F8))
+    var TextSecondary by mutableStateOf(Color(0xFF9AA3B2))
+    var Accent by mutableStateOf(Color(0xFF46587A))
+    var AccentSoft by mutableStateOf(Color(0xFFA9BCDD))
+    var SwitchTrack by mutableStateOf(Color(0xFFC7D3EA))
+    var SwitchThumb by mutableStateOf(Color(0xFF3D4E6E))
+    var Teal by mutableStateOf(Color(0xFF5FD3A5))
+    var Amber by mutableStateOf(Color(0xFFFBBF24))
+    var Sky by mutableStateOf(Color(0xFF7DD3FC))
+
+    fun apply(dark: Boolean, dynamic: Boolean) {
+        if (dark) {
+            Background = Color(0xFF0A0B0E)
+            Surface = Color(0xFF15181F)
+            SurfaceVariant = Color(0xFF1E222B)
+            Circle = Color(0xFF232730)
+            Border = Color(0xFF262B35)
+            TextPrimary = Color(0xFFF2F4F8)
+            TextSecondary = Color(0xFF9AA3B2)
+            SwitchTrack = Color(0xFFC7D3EA)
+            SwitchThumb = Color(0xFF3D4E6E)
+            Teal = Color(0xFF5FD3A5)
+            Amber = Color(0xFFFBBF24)
+            Sky = Color(0xFF7DD3FC)
+        } else {
+            Background = Color(0xFFF4F6FA)
+            Surface = Color(0xFFFFFFFF)
+            SurfaceVariant = Color(0xFFE8ECF3)
+            Circle = Color(0xFFE2E8F2)
+            Border = Color(0xFFD8DEE9)
+            TextPrimary = Color(0xFF14181F)
+            TextSecondary = Color(0xFF5D6878)
+            SwitchTrack = Color(0xFF46587A)
+            SwitchThumb = Color(0xFFFFFFFF)
+            // Darker variants: the bright dark-mode values are unreadable
+            // as text/icons on the light surface.
+            Teal = Color(0xFF0E7C5B)
+            Amber = Color(0xFFB45309)
+            Sky = Color(0xFF0369A1)
+        }
+        if (dynamic) {
+            Accent = Color(0xFF46587A)
+            // AccentSoft is used for text/icons/borders, so on light it
+            // must be the deep accent, not the pale dark-mode tint.
+            AccentSoft = if (dark) Color(0xFFA9BCDD) else Color(0xFF46587A)
+        } else {
+            Accent = Color(0xFF5B4BC4)
+            AccentSoft = if (dark) Color(0xFFB7ADFF) else Color(0xFF5B4BC4)
+        }
+    }
+}
+
+@Composable
+fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = NexColors.AccentSoft,
+            onPrimary = NexColors.Background,
+            background = NexColors.Background,
+            onBackground = NexColors.TextPrimary,
+            surface = NexColors.Surface,
+            onSurface = NexColors.TextPrimary,
+            surfaceVariant = NexColors.SurfaceVariant,
+            onSurfaceVariant = NexColors.TextSecondary,
+            outline = NexColors.Border,
+            outlineVariant = NexColors.Border,
+            surfaceContainer = NexColors.Surface,
+            surfaceContainerHigh = NexColors.SurfaceVariant,
+            surfaceContainerHighest = NexColors.Circle,
+        )
+    } else {
+        lightColorScheme(
+            primary = NexColors.Accent,
+            onPrimary = Color.White,
+            background = NexColors.Background,
+            onBackground = NexColors.TextPrimary,
+            surface = NexColors.Surface,
+            onSurface = NexColors.TextPrimary,
+            surfaceVariant = NexColors.SurfaceVariant,
+            onSurfaceVariant = NexColors.TextSecondary,
+            outline = NexColors.Border,
+            outlineVariant = NexColors.Border,
+            surfaceContainer = NexColors.Surface,
+            surfaceContainerHigh = NexColors.SurfaceVariant,
+            surfaceContainerHighest = NexColors.Circle,
+        )
+    }
+    MaterialTheme(colorScheme = scheme) {
+        CompositionLocalProvider(LocalContentColor provides NexColors.TextPrimary) {
+            content()
+        }
+    }
+}
