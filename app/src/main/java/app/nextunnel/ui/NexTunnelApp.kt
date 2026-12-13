@@ -1052,12 +1052,71 @@ private fun parseImportText(text: String): List<TunnelConfig> {
         }.getOrDefault(emptyList())
     }
     if (trimmed.startsWith("{") && trimmed.contains("outbounds")) {
+        // Extract the proxy outbound into real fields so the editor, core
+        // routing and re-export stay coherent (raw JSON alone left every
+        // field blank with a wrong default TLS security).
+        val extracted = runCatching {
+            val root = org.json.JSONObject(trimmed)
+            val outs = root.getJSONArray("outbounds")
+            var proxy: org.json.JSONObject? = null
+            for (i in 0 until outs.length()) {
+                val o = outs.getJSONObject(i)
+                val proto = o.optString("protocol")
+                if (proto in listOf("vless", "vmess", "trojan", "shadowsocks")) { proxy = o; break }
+            }
+            val o = proxy ?: return@runCatching null
+            val proto = when (o.optString("protocol")) {
+                "vmess" -> Protocol.VMESS
+                "trojan" -> Protocol.TROJAN
+                "shadowsocks" -> Protocol.SHADOWSOCKS
+                else -> Protocol.VLESS
+            }
+            val settings = o.optJSONObject("settings")
+            val vnext = settings?.optJSONArray("vnext")?.optJSONObject(0)
+            val serverObj = vnext ?: settings?.optJSONArray("servers")?.optJSONObject(0)
+            val user = vnext?.optJSONArray("users")?.optJSONObject(0)
+                ?: settings?.optJSONArray("servers")?.optJSONObject(0)
+            val stream = o.optJSONObject("streamSettings")
+            val network = stream?.optString("network", "tcp") ?: "tcp"
+            val security = when (stream?.optString("security", "none")) {
+                "tls" -> Security.TLS
+                "reality" -> Security.REALITY
+                else -> Security.NONE
+            }
+            val ws = stream?.optJSONObject("wsSettings")
+            val tls = stream?.optJSONObject("tlsSettings")
+            val reality = stream?.optJSONObject("realitySettings")
+            TunnelConfig(
+                id = System.currentTimeMillis(),
+                name = "Imported Xray JSON",
+                server = serverObj?.optString("address", "") ?: "",
+                port = serverObj?.optInt("port", 443) ?: 443,
+                protocol = proto,
+                security = security,
+                detail = "$network · ${security.name.lowercase()}",
+                uuid = user?.optString("id", "") ?: "",
+                password = user?.optString("password", "") ?: "",
+                network = network,
+                host = ws?.optJSONObject("headers")?.optString("Host", "") ?: "",
+                path = ws?.optString("path", "") ?: "",
+                sni = tls?.optString("serverName", "")
+                    ?: reality?.optString("serverName", "") ?: "",
+                flow = user?.optString("flow", "") ?: "",
+                fingerprint = tls?.optString("fingerprint", "")
+                    ?: reality?.optString("fingerprint", "") ?: "",
+                publicKey = reality?.optString("publicKey", "") ?: "",
+                shortId = reality?.optString("shortId", "") ?: "",
+                method = user?.optString("method", "") ?: "",
+                muxEnabled = o.optJSONObject("mux")?.optBoolean("enabled", false) ?: false,
+            )
+        }.getOrNull()
+        if (extracted != null && extracted.server.isNotBlank()) return listOf(extracted)
         return listOf(
             TunnelConfig(
                 id = System.currentTimeMillis(),
                 name = "Imported Xray JSON",
                 server = "", port = 443,
-                protocol = Protocol.VLESS, security = Security.TLS,
+                protocol = Protocol.VLESS, security = Security.NONE,
                 detail = "raw json", rawJson = trimmed,
             ),
         )
