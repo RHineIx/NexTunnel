@@ -98,6 +98,7 @@ class NexTunnelTileService : TileService() {
     }
 
     @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openConnectActivity(stop: Boolean = false) {
         val intent = Intent(this, TileConnectActivity::class.java)
             .putExtra("stop", stop)

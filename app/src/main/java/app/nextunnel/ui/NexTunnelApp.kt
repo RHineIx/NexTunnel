@@ -235,6 +235,15 @@ fun NexTunnelApp() {
         ThemeMode.Dark -> true
     }
     remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = (view.context as? android.app.Activity)?.window
+        if (window != null) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
     val logs by TunnelState.logs.collectAsState()
 
     val inputFocus = remember { InputFocusState() }
@@ -1596,7 +1605,7 @@ private fun ThemeOption(
 private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .animateContentSize(tween(320, easing = NexMotionEasing))
             .clip(RoundedCornerShape(32.dp))
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
