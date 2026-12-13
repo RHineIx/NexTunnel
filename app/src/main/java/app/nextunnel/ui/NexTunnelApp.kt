@@ -780,7 +780,7 @@ private fun ConfigsScreen(
                     }.getOrDefault(ByteArray(0))
                 }
                 val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
-                    listOfNotNull(app.nextunnel.engine.NexFile.import(bytes))
+                    app.nextunnel.engine.NexFile.importAll(bytes)
                 } else parseImportText(String(bytes, Charsets.UTF_8))
                 if (parsed.isNotEmpty()) onImport(parsed)
                 else TunnelState.log("ERROR", "File import: no valid config found")
@@ -1055,91 +1055,15 @@ private fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Uni
     }
 }
 
-/** Parse pasted/file text: links (one per line), NexTunnel backup JSON, or raw Xray JSON. */
+/** Parse pasted text: nex:// links and standard share links, one per line. */
 private fun parseImportText(text: String): List<TunnelConfig> {
     val trimmed = text.trim()
     if (trimmed.isBlank()) return emptyList()
-    if (trimmed.startsWith("[")) {
-        return runCatching {
-            val arr = JSONArray(trimmed)
-            (0 until arr.length()).mapIndexed { i, _ ->
-                ConfigStore.fromJson(arr.getJSONObject(i))
-                    .copy(id = System.currentTimeMillis() + i)
-            }
-        }.getOrDefault(emptyList())
-    }
-    if (trimmed.startsWith("{") && trimmed.contains("outbounds")) {
-        // Extract the proxy outbound into real fields so the editor, core
-        // routing and re-export stay coherent (raw JSON alone left every
-        // field blank with a wrong default TLS security).
-        val extracted = runCatching {
-            val root = org.json.JSONObject(trimmed)
-            val outs = root.getJSONArray("outbounds")
-            var proxy: org.json.JSONObject? = null
-            for (i in 0 until outs.length()) {
-                val o = outs.getJSONObject(i)
-                val proto = o.optString("protocol")
-                if (proto in listOf("vless", "vmess", "trojan", "shadowsocks")) { proxy = o; break }
-            }
-            val o = proxy ?: return@runCatching null
-            val proto = when (o.optString("protocol")) {
-                "vmess" -> Protocol.VMESS
-                "trojan" -> Protocol.TROJAN
-                "shadowsocks" -> Protocol.SHADOWSOCKS
-                else -> Protocol.VLESS
-            }
-            val settings = o.optJSONObject("settings")
-            val vnext = settings?.optJSONArray("vnext")?.optJSONObject(0)
-            val serverObj = vnext ?: settings?.optJSONArray("servers")?.optJSONObject(0)
-            val user = vnext?.optJSONArray("users")?.optJSONObject(0)
-                ?: settings?.optJSONArray("servers")?.optJSONObject(0)
-            val stream = o.optJSONObject("streamSettings")
-            val network = stream?.optString("network", "tcp") ?: "tcp"
-            val security = when (stream?.optString("security", "none")) {
-                "tls" -> Security.TLS
-                "reality" -> Security.REALITY
-                else -> Security.NONE
-            }
-            val ws = stream?.optJSONObject("wsSettings")
-            val tls = stream?.optJSONObject("tlsSettings")
-            val reality = stream?.optJSONObject("realitySettings")
-            TunnelConfig(
-                id = System.currentTimeMillis(),
-                name = "Imported Xray JSON",
-                server = serverObj?.optString("address", "") ?: "",
-                port = serverObj?.optInt("port", 443) ?: 443,
-                protocol = proto,
-                security = security,
-                detail = "$network · ${security.name.lowercase()}",
-                uuid = user?.optString("id", "") ?: "",
-                password = user?.optString("password", "") ?: "",
-                network = network,
-                host = ws?.optJSONObject("headers")?.optString("Host", "") ?: "",
-                path = ws?.optString("path", "") ?: "",
-                sni = tls?.optString("serverName", "")
-                    ?: reality?.optString("serverName", "") ?: "",
-                flow = user?.optString("flow", "") ?: "",
-                fingerprint = tls?.optString("fingerprint", "")
-                    ?: reality?.optString("fingerprint", "") ?: "",
-                publicKey = reality?.optString("publicKey", "") ?: "",
-                shortId = reality?.optString("shortId", "") ?: "",
-                method = user?.optString("method", "") ?: "",
-                muxEnabled = o.optJSONObject("mux")?.optBoolean("enabled", false) ?: false,
-            )
-        }.getOrNull()
-        if (extracted != null && extracted.server.isNotBlank()) return listOf(extracted)
-        return listOf(
-            TunnelConfig(
-                id = System.currentTimeMillis(),
-                name = "Imported Xray JSON",
-                server = "", port = 443,
-                protocol = Protocol.VLESS, security = Security.NONE,
-                detail = "raw json", rawJson = trimmed,
-            ),
-        )
-    }
-    return trimmed.lines().mapNotNull { LinkParser.parse(it.trim()) }
-        .mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+    return trimmed.lines().mapNotNull { line ->
+        val l = line.trim()
+        if (l.startsWith("nex://")) app.nextunnel.engine.NexFile.fromLink(l)
+        else LinkParser.parse(l)
+    }.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
 }
 
 private fun decodeQr(bitmap: Bitmap): String? {
@@ -1365,13 +1289,11 @@ private fun SettingsScreen(
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
         if (uri != null) runCatching {
-            val arr = JSONArray()
-            configs.forEach { arr.put(ConfigStore.toJson(it)) }
             context.contentResolver.openOutputStream(uri)?.use {
-                it.write(arr.toString(2).toByteArray())
+                it.write(app.nextunnel.engine.NexFile.exportAll(configs))
             }
         }
     }
@@ -1379,12 +1301,14 @@ private fun SettingsScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) scope.launch {
-            val text = withContext(Dispatchers.IO) {
+            val bytes = withContext(Dispatchers.IO) {
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText() ?: ""
-                }.getOrDefault("")
+                    context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
+                }.getOrDefault(ByteArray(0))
             }
-            val parsed = parseImportText(text)
+            val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes))
+                app.nextunnel.engine.NexFile.importAll(bytes)
+            else parseImportText(String(bytes, Charsets.UTF_8))
             if (parsed.isNotEmpty()) onImport(parsed)
         }
     }
@@ -1504,7 +1428,7 @@ private fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
                     SecondaryButton(R.drawable.ic_tabler_upload, "Export configs") {
-                        exportLauncher.launch("nextunnel-backup.json")
+                        exportLauncher.launch("nextunnel-backup.nex")
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
