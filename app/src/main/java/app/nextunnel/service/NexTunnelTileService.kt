@@ -76,7 +76,11 @@ class NexTunnelTileService : TileService() {
 
     private fun renderTile(connected: Boolean, connecting: Boolean) {
         val tile = qsTile ?: return
-        tile.icon = Icon.createWithResource(this, R.drawable.ic_tabler_shield_lock)
+        tile.icon = Icon.createWithResource(
+            this,
+            if (connected) R.drawable.ic_nex_tile_active
+            else R.drawable.ic_nex_tile_inactive,
+        )
         tile.label = getString(R.string.app_name)
         tile.state = when {
             connecting -> Tile.STATE_UNAVAILABLE
