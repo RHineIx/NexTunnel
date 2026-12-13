@@ -210,7 +210,7 @@ class NexVpnService : VpnService() {
                     var attempt = 0
                     while (!userStopped && generation == monitorGeneration) {
                         attempt++
-                        Thread.sleep(minOf(2000L * attempt, 30_000L))
+                        sleepInterruptible(minOf(2000L * attempt, 30_000L), generation)
                         if (userStopped || generation != monitorGeneration) break
                         if (restartEnginesOnTun()) {
                             TunnelState.log("INFO", "Kill switch: tunnel restored (attempt $attempt)")
@@ -239,7 +239,7 @@ class NexVpnService : VpnService() {
                 TunnelState.log("WARN", "Tunnel process died — auto-reconnect attempt $attempt/5")
                 TunnelState.connected.value = false
                 stopTunnel()
-                Thread.sleep(2000L * attempt)
+                sleepInterruptible(2000L * attempt, generation)
                 if (!userStopped) startTunnel()
                 reconnecting = false
                 break // startTunnel spawns a fresh monitor
@@ -266,7 +266,9 @@ class NexVpnService : VpnService() {
                 Settings.getString(this, "dns2", "9.9.9.9"),
             )
         ) return false
+        if (userStopped) { EngineManager.stopAll(); return false }
         if (!EngineManager.startTun2Socks(this, pfd, socksPort)) return false
+        if (userStopped) { EngineManager.stopAll(); return false }
         TunnelState.connected.value = true
         TunnelState.connecting.value = false
         TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
@@ -275,7 +277,23 @@ class NexVpnService : VpnService() {
         return true
     }
 
+    /** Backoff sleep in 250ms slices so a manual stop interrupts it. */
+    private fun sleepInterruptible(ms: Long, generation: Int) {
+        var remaining = ms
+        while (remaining > 0 && !userStopped && generation == monitorGeneration) {
+            val slice = minOf(250L, remaining)
+            Thread.sleep(slice)
+            remaining -= slice
+        }
+    }
+
     private fun stopTunnel() {
+        // Invalidate any in-flight reconnect loop: without this a manual
+        // stop during backoff left `reconnecting` true and onStartCommand
+        // silently rejected new starts (dead Connect/QS tile) for up to
+        // the remaining backoff (30s kill switch / 10s auto-reconnect).
+        reconnecting = false
+        monitorGeneration++
         val wasActive = tunInterface != null ||
             TunnelState.connected.value || TunnelState.connecting.value
         EngineManager.stopAll()
