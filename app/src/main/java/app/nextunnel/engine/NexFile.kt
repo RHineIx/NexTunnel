@@ -84,24 +84,6 @@ object NexFile {
             header + nonce + ct
     }
 
-    /** Backup of several configs in one .nex file. */
-    fun exportAll(configs: List<TunnelConfig>): ByteArray {
-        val header = JSONObject()
-            .put("v", 1).put("name", "backup")
-            .put("locked", false).put("expiresAt", 0L)
-            .toString().toByteArray(Charsets.UTF_8)
-        val arr = org.json.JSONArray()
-        configs.forEach { arr.put(compact(ConfigStore.toJson(it))) }
-        val payload = gzip(arr.toString().toByteArray(Charsets.UTF_8))
-        val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(header)
-        return MAGIC +
-            byteArrayOf((header.size shr 8).toByte(), header.size.toByte()) +
-            header + nonce + cipher.doFinal(payload)
-    }
-
     fun importAll(bytes: ByteArray): List<TunnelConfig> {
         val single = import(bytes)
         if (single != null) return listOf(single)

@@ -64,11 +64,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,6 +100,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,6 +112,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -113,7 +122,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -144,6 +155,7 @@ import org.json.JSONArray
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 val LocalHazeState = androidx.compose.runtime.compositionLocalOf<HazeState?> { null }
 
@@ -209,17 +221,30 @@ fun NexTunnelApp() {
             }.getOrDefault(emptyList())
         }
         if (imported.isNotEmpty()) {
+            val wasEmpty = configs.isEmpty()
             configs.addAll(imported)
             persist()
-            selectedId = imported.first().id
-            Settings.putLong(context, "selectedId", imported.first().id)
+            if (wasEmpty) {
+                selectedId = imported.first().id
+                Settings.putLong(context, "selectedId", imported.first().id)
+            }
             tab = Tab.Configs
             TunnelState.log("INFO", "Imported ${imported.size} config(s)")
         }
     }
     fun select(config: TunnelConfig) {
+        val changed = selectedId != config.id
         selectedId = config.id
         Settings.putLong(context, "selectedId", config.id)
+        // Switching config while connected restarts the tunnel on the new
+        // config automatically, no manual reconnect needed.
+        if (changed && (connected || connecting) && !config.expired) {
+            TunnelState.log("INFO", "Switching to ${config.name}, reconnecting…")
+            NexVpnService.stop(context)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                NexVpnService.start(context)
+            }, 700)
+        }
     }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -345,9 +370,10 @@ fun NexTunnelApp() {
                             onBack = { if (!dismissInput()) editing = false },
                             onSave = { config ->
                                 val idx = configs.indexOfFirst { it.id == config.id }
+                                val wasEmpty = configs.isEmpty()
                                 if (idx >= 0) configs[idx] = config else configs.add(config)
                                 persist()
-                                select(config)
+                                if (wasEmpty) select(config)
                                 editing = false
                                 tab = Tab.Configs
                             },
@@ -367,11 +393,12 @@ fun NexTunnelApp() {
                             onAdd = { editingConfig = null; editing = true },
                             onEdit = { editingConfig = it; editing = true },
                             onImport = { imported ->
+                                val wasEmpty = configs.isEmpty()
                                 imported.forEach { cfg ->
                                     if (configs.none { it.id == cfg.id }) configs.add(cfg)
                                 }
                                 persist()
-                                imported.firstOrNull()?.let { select(it) }
+                                if (wasEmpty) imported.firstOrNull()?.let { select(it) }
                             },
                             onDelete = { config ->
                                 configs.remove(config)
@@ -474,10 +501,6 @@ private fun HomeScreen(
     onAddConfig: () -> Unit,
 ) {
     val context = LocalContext.current
-    var autoReconnect by remember { mutableStateOf(Settings.getBool(context, "autoReconnect", true)) }
-    var checkUdp by remember { mutableStateOf(Settings.getBool(context, "checkUdp", true)) }
-    var lanSharing by remember { mutableStateOf(Settings.getBool(context, "lanSharing", false)) }
-    var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
     val localPort = Settings.getInt(context, "localPort", 10808)
 
     GlassScrollPage(
@@ -694,24 +717,6 @@ private fun HomeScreen(
         }
         Spacer(Modifier.height(16.dp))
 
-        // Quick toggles grid (2 x 2 small cards, not one giant list)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickToggle(
-                "Auto reconnect", R.drawable.ic_tabler_refresh, autoReconnect, Modifier.weight(1f),
-            ) { autoReconnect = it; Settings.putBool(context, "autoReconnect", it) }
-            QuickToggle(
-                "Check UDP", R.drawable.ic_tabler_activity, checkUdp, Modifier.weight(1f),
-            ) { checkUdp = it; Settings.putBool(context, "checkUdp", it) }
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickToggle(
-                "LAN sharing", R.drawable.ic_tabler_world_share, lanSharing, Modifier.weight(1f),
-            ) { lanSharing = it; Settings.putBool(context, "lanSharing", it) }
-            QuickToggle(
-                "Start on boot", R.drawable.ic_tabler_power, startOnBoot, Modifier.weight(1f),
-            ) { startOnBoot = it; Settings.putBool(context, "startOnBoot", it) }
-        }
         Spacer(Modifier.height(18.dp))
     }
 }
@@ -726,30 +731,6 @@ private fun MiniTag(text: String) {
             .background(NexColors.Accent.copy(alpha = 0.35f))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
-}
-
-@Composable
-private fun QuickToggle(
-    label: String,
-    @DrawableRes icon: Int,
-    checked: Boolean,
-    modifier: Modifier = Modifier,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(NexColors.Surface)
-            .padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(icon), null, tint = NexColors.AccentSoft, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.weight(1f))
-            NexSwitch(checked, onCheckedChange)
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-    }
 }
 
 /* ---------------- Configs ---------------- */
@@ -1325,31 +1306,6 @@ private fun SettingsScreen(
     var dns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
-        if (uri != null) runCatching {
-            context.contentResolver.openOutputStream(uri)?.use {
-                it.write(app.nextunnel.engine.NexFile.exportAll(configs))
-            }
-        }
-    }
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
-                }.getOrDefault(ByteArray(0))
-            }
-            val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes))
-                app.nextunnel.engine.NexFile.importAll(bytes)
-            else parseImportText(String(bytes, Charsets.UTF_8))
-            if (parsed.isNotEmpty()) onImport(parsed)
-        }
-    }
-
     GlassScrollPage(header = { ScreenTitle("Settings") }) {
         SectionCard("Appearance") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1372,7 +1328,7 @@ private fun SettingsScreen(
                     ) { onThemeMode(ThemeMode.Dark) }
                 }
             }
-            ToggleRow("Dynamic colors", dynamicColors) { onDynamicColors(it) }
+            ToggleRow("Dynamic colors", dynamicColors, R.drawable.ic_tabler_palette) { onDynamicColors(it) }
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Connection") {
@@ -1382,16 +1338,16 @@ private fun SettingsScreen(
                     if (it in 1024..65534) Settings.putInt(context, "localPort", it)
                 }
             }, KeyboardType.Number)
-            ToggleRow("Auto reconnect", autoReconnect) {
+            ToggleRow("Auto reconnect", autoReconnect, R.drawable.ic_tabler_refresh) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
             }
-            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch) {
+            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch, R.drawable.ic_tabler_shield_lock) {
                 killSwitch = it; Settings.putBool(context, "killSwitch", it)
             }
-            ToggleRow("Check UDP after connect", checkUdp) {
+            ToggleRow("Check UDP after connect", checkUdp, R.drawable.ic_tabler_activity) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
             }
-            ToggleRow("LAN sharing (SOCKS/HTTP on 0.0.0.0)", lanSharing) {
+            ToggleRow("LAN sharing (SOCKS/HTTP on 0.0.0.0)", lanSharing, R.drawable.ic_tabler_world_share) {
                 lanSharing = it; Settings.putBool(context, "lanSharing", it)
             }
             if (lanSharing) {
@@ -1400,10 +1356,10 @@ private fun SettingsScreen(
                     fontSize = 11.5.sp, color = NexColors.Amber,
                 )
             }
-            ToggleRow("Start after device reboot", startOnBoot) {
+            ToggleRow("Start after device reboot", startOnBoot, R.drawable.ic_tabler_power) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
-            ToggleRow("Logs", logsEnabled) { onLogsEnabled(it) }
+            ToggleRow("Logs", logsEnabled, R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
             var batteryExempt by remember { mutableStateOf(false) }
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
@@ -1417,7 +1373,7 @@ private fun SettingsScreen(
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
-            ToggleRow("Ignore battery optimizations", batteryExempt) {
+            ToggleRow("Ignore battery optimizations", batteryExempt, R.drawable.ic_tabler_battery_charging) {
                 if (!batteryExempt) {
                     runCatching {
                         context.startActivity(
@@ -1441,7 +1397,7 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Per-app proxy") {
-            ToggleRow("Only selected apps use the tunnel", perApp) {
+            ToggleRow("Only selected apps use the tunnel", perApp, R.drawable.ic_tabler_apps) {
                 perApp = it; Settings.putBool(context, "perApp", it)
             }
             Row(
@@ -1461,23 +1417,70 @@ private fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Backup") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_upload, "Export configs") {
-                        exportLauncher.launch("nextunnel-backup.nex")
+        SectionCard("About") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .motionClickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/RHineIx")),
+                            )
+                        }
                     }
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_brand_telegram), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.size(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Telegram", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("@RHineIx", fontSize = 12.sp, color = NexColors.TextSecondary)
                 }
-                Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_download, "Import backup") {
-                        importLauncher.launch(arrayOf("*/*"))
+                Icon(
+                    painterResource(R.drawable.ic_tabler_chevron_right), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .motionClickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://github.com/RHineIx/NexTunnel"),
+                                ),
+                            )
+                        }
                     }
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_brand_github), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.size(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("GitHub", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("RHineIx/NexTunnel", fontSize = 12.sp, color = NexColors.TextSecondary)
                 }
+                Icon(
+                    painterResource(R.drawable.ic_tabler_chevron_right), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                )
             }
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Version 1.6.0",
+            "Version 1.7.0",
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
@@ -1591,11 +1594,23 @@ fun NexSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    @DrawableRes icon: Int? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(
+                painterResource(icon), null,
+                tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp),
+            )
+            Spacer(Modifier.size(13.dp))
+        }
         Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
         NexSwitch(checked, onCheckedChange)
     }
@@ -1641,54 +1656,123 @@ private fun ThemeOption(
     }
 }
 
+private data class NavSlot(val start: Int, val end: Int) {
+    val width: Int get() = end - start
+}
+
+// Logical (start-to-end) pixel bounds, shared by measurement and drawing.
+// Keep all four identities stable even when Logs has zero width.
+private fun bottomNavSlots(width: Int, spacing: Int, logsProgress: Float): List<NavSlot> {
+    val progress = logsProgress.coerceIn(0f, 1f)
+    val gap = spacing.coerceIn(0, width / 3)
+    val logsGap = (gap * progress).roundToInt()
+    val unit = (width - 2 * gap - logsGap) / (3f + progress)
+    val homeEnd = unit.roundToInt()
+    val configsEnd = (2 * unit).roundToInt() + gap
+    val logsEnd = ((2 + progress) * unit).roundToInt() + gap + logsGap
+    return listOf(
+        NavSlot(0, homeEnd),
+        NavSlot(homeEnd + gap, configsEnd),
+        NavSlot(configsEnd + logsGap, logsEnd),
+        NavSlot(logsEnd + gap, width),
+    )
+}
+
 @Composable
 private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
-    // Keep the Haze surface at a fixed size. One progress value drives both
-    // the optional slot and its gap, so Row always distributes the full width.
     val logsProgress by animateFloatAsState(
         targetValue = if (logsEnabled) 1f else 0f,
         animationSpec = tween(320, easing = NexMotionEasing),
         label = "navLogsProgress",
     )
     val spacing = 4.dp
+    val capsuleColor = NexColors.SurfaceVariant
+    val capsuleAlpha by animateFloatAsState(
+        targetValue = if (editing) 0f else 1f,
+        animationSpec = tween(200, easing = NexMotionEasing),
+        label = "navCapsuleAlpha",
+    )
 
-    Row(
+    // Blend the old and new slot bounds directly, not their list indices.
+    // Retarget from the current animated position on rapid taps, and do not
+    // shrink the capsule as it passes an intermediate (possibly hidden) tab.
+    val selectionWeights = Tab.entries.map { tab ->
+        key(tab) {
+            animateFloatAsState(
+                targetValue = if (tab == current) 1f else 0f,
+                animationSpec = tween(350, easing = NexMotionEasing),
+                label = "navCapsule${tab.name}",
+            )
+        }
+    }
+    val visibleTabs = Tab.entries.filter { it != Tab.Logs || logsProgress > 0f }
+
+    Layout(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
-            .padding(6.dp),
-    ) {
-        Tab.entries.forEach { tab ->
-            key(tab) {
-                val isLogs = tab == Tab.Logs
-                // Row weights must be positive. At zero, remove the entire
-                // Logs slot, including its gap and semantics.
-                if (!isLogs || logsProgress > 0f) {
-                    if (tab != Tab.Home) {
-                        Spacer(Modifier.width(if (isLogs) spacing * logsProgress else spacing))
+            .padding(6.dp)
+            .selectableGroup()
+            .drawBehind {
+                if (capsuleAlpha > 0f && size.width > 0f && size.height > 0f) {
+                    val slots = bottomNavSlots(size.width.roundToInt(), spacing.roundToPx(), logsProgress)
+                    var start = 0f
+                    var end = 0f
+                    var total = 0f
+                    selectionWeights.forEachIndexed { index, state ->
+                        val weight = state.value.coerceIn(0f, 1f)
+                        start += slots[index].start * weight
+                        end += slots[index].end * weight
+                        total += weight
                     }
+                    if (total > 0f) {
+                        val left = (start / total).coerceIn(0f, size.width)
+                        val right = (end / total).coerceIn(left, size.width)
+                        val capsuleWidth = right - left
+                        if (capsuleWidth > 0f) {
+                            val x = if (layoutDirection == LayoutDirection.Rtl) size.width - right else left
+                            val radius = minOf(24.dp.toPx(), capsuleWidth / 2f, size.height / 2f)
+                            drawRoundRect(
+                                color = capsuleColor,
+                                topLeft = Offset(x, 0f),
+                                size = Size(capsuleWidth, size.height),
+                                cornerRadius = CornerRadius(radius),
+                                alpha = capsuleAlpha,
+                            )
+                        }
+                    }
+                }
+            },
+        content = {
+            visibleTabs.forEach { tab ->
+                key(tab) {
+                    val isLogs = tab == Tab.Logs
                     val selected = tab == current && !editing
                     val interactive = !isLogs || (logsEnabled && logsProgress == 1f)
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val focused by interactionSource.collectIsFocusedAsState()
                     Column(
                         modifier = Modifier
-                            .weight(if (isLogs) logsProgress else 1f)
                             .alpha(if (isLogs) logsProgress else 1f)
                             .clip(RoundedCornerShape(24.dp))
-                            .background(
-                                animateColorAsState(
-                                    if (selected) NexColors.SurfaceVariant else Color.Transparent,
-                                    tween(200, easing = NexMotionEasing), label = "navSel",
-                                ).value,
-                            )
                             .then(
-                                if (interactive) Modifier.motionClickable { onSelect(tab) }
-                                else Modifier.clearAndSetSemantics {},
+                                if (interactive) {
+                                    // The moving capsule is the only background indication.
+                                    // Keep press feedback on the content, not on another ripple.
+                                    Modifier
+                                        .selectable(
+                                            selected = selected,
+                                            interactionSource = interactionSource,
+                                            indication = null,
+                                            role = Role.Tab,
+                                            onClick = { onSelect(tab) },
+                                        )
+                                        .pressFeedback(interactionSource)
+                                } else Modifier.clearAndSetSemantics {},
                             )
                             .padding(vertical = 8.dp)
-                            // Clip the entering/exiting slot instead of shrinking
-                            // its icon or changing its text height during motion.
                             .then(if (isLogs) Modifier.wrapContentWidth(unbounded = true) else Modifier),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -1705,9 +1789,27 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                             tab.label, fontSize = 11.sp, maxLines = 1,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
+                            textDecoration = if (interactive && focused) TextDecoration.Underline else null,
                         )
                     }
                 }
+            }
+        },
+    ) { measurables, constraints ->
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+        val slots = bottomNavSlots(width, spacing.roundToPx(), logsProgress)
+        val placeables = measurables.mapIndexed { index, measurable ->
+            val slot = slots[visibleTabs[index].ordinal]
+            measurable.measure(
+                constraints.copy(minWidth = slot.width, maxWidth = slot.width, minHeight = 0),
+            )
+        }
+        val height = (placeables.maxOfOrNull { it.height } ?: 0)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            placeables.forEachIndexed { index, placeable ->
+                val slot = slots[visibleTabs[index].ordinal]
+                placeable.placeRelative(slot.start, (height - placeable.height) / 2)
             }
         }
     }
