@@ -209,17 +209,30 @@ fun NexTunnelApp() {
             }.getOrDefault(emptyList())
         }
         if (imported.isNotEmpty()) {
+            val wasEmpty = configs.isEmpty()
             configs.addAll(imported)
             persist()
-            selectedId = imported.first().id
-            Settings.putLong(context, "selectedId", imported.first().id)
+            if (wasEmpty) {
+                selectedId = imported.first().id
+                Settings.putLong(context, "selectedId", imported.first().id)
+            }
             tab = Tab.Configs
             TunnelState.log("INFO", "Imported ${imported.size} config(s)")
         }
     }
     fun select(config: TunnelConfig) {
+        val changed = selectedId != config.id
         selectedId = config.id
         Settings.putLong(context, "selectedId", config.id)
+        // Switching config while connected restarts the tunnel on the new
+        // config automatically, no manual reconnect needed.
+        if (changed && (connected || connecting) && !config.expired) {
+            TunnelState.log("INFO", "Switching to ${config.name}, reconnecting…")
+            NexVpnService.stop(context)
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                NexVpnService.start(context)
+            }, 700)
+        }
     }
 
     val vpnPermissionLauncher = rememberLauncherForActivityResult(
@@ -345,9 +358,10 @@ fun NexTunnelApp() {
                             onBack = { if (!dismissInput()) editing = false },
                             onSave = { config ->
                                 val idx = configs.indexOfFirst { it.id == config.id }
+                                val wasEmpty = configs.isEmpty()
                                 if (idx >= 0) configs[idx] = config else configs.add(config)
                                 persist()
-                                select(config)
+                                if (wasEmpty) select(config)
                                 editing = false
                                 tab = Tab.Configs
                             },
@@ -367,11 +381,12 @@ fun NexTunnelApp() {
                             onAdd = { editingConfig = null; editing = true },
                             onEdit = { editingConfig = it; editing = true },
                             onImport = { imported ->
+                                val wasEmpty = configs.isEmpty()
                                 imported.forEach { cfg ->
                                     if (configs.none { it.id == cfg.id }) configs.add(cfg)
                                 }
                                 persist()
-                                imported.firstOrNull()?.let { select(it) }
+                                if (wasEmpty) imported.firstOrNull()?.let { select(it) }
                             },
                             onDelete = { config ->
                                 configs.remove(config)
