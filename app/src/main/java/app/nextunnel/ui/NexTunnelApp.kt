@@ -64,6 +64,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -109,6 +112,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -118,6 +122,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
@@ -1709,6 +1714,7 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
             .padding(6.dp)
+            .selectableGroup()
             .drawBehind {
                 if (capsuleAlpha > 0f && size.width > 0f && size.height > 0f) {
                     val slots = bottomNavSlots(size.width.roundToInt(), spacing.roundToPx(), logsProgress)
@@ -1745,13 +1751,26 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                     val isLogs = tab == Tab.Logs
                     val selected = tab == current && !editing
                     val interactive = !isLogs || (logsEnabled && logsProgress == 1f)
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val focused by interactionSource.collectIsFocusedAsState()
                     Column(
                         modifier = Modifier
                             .alpha(if (isLogs) logsProgress else 1f)
                             .clip(RoundedCornerShape(24.dp))
                             .then(
-                                if (interactive) Modifier.motionClickable { onSelect(tab) }
-                                else Modifier.clearAndSetSemantics {},
+                                if (interactive) {
+                                    // The moving capsule is the only background indication.
+                                    // Keep press feedback on the content, not on another ripple.
+                                    Modifier
+                                        .selectable(
+                                            selected = selected,
+                                            interactionSource = interactionSource,
+                                            indication = null,
+                                            role = Role.Tab,
+                                            onClick = { onSelect(tab) },
+                                        )
+                                        .pressFeedback(interactionSource)
+                                } else Modifier.clearAndSetSemantics {},
                             )
                             .padding(vertical = 8.dp)
                             .then(if (isLogs) Modifier.wrapContentWidth(unbounded = true) else Modifier),
@@ -1770,6 +1789,7 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                             tab.label, fontSize = 11.sp, maxLines = 1,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) NexColors.TextPrimary else NexColors.TextSecondary,
+                            textDecoration = if (interactive && focused) TextDecoration.Underline else null,
                         )
                     }
                 }
