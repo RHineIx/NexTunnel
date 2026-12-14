@@ -489,10 +489,6 @@ private fun HomeScreen(
     onAddConfig: () -> Unit,
 ) {
     val context = LocalContext.current
-    var autoReconnect by remember { mutableStateOf(Settings.getBool(context, "autoReconnect", true)) }
-    var checkUdp by remember { mutableStateOf(Settings.getBool(context, "checkUdp", true)) }
-    var lanSharing by remember { mutableStateOf(Settings.getBool(context, "lanSharing", false)) }
-    var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
     val localPort = Settings.getInt(context, "localPort", 10808)
 
     GlassScrollPage(
@@ -709,24 +705,6 @@ private fun HomeScreen(
         }
         Spacer(Modifier.height(16.dp))
 
-        // Quick toggles grid (2 x 2 small cards, not one giant list)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickToggle(
-                "Auto reconnect", R.drawable.ic_tabler_refresh, autoReconnect, Modifier.weight(1f),
-            ) { autoReconnect = it; Settings.putBool(context, "autoReconnect", it) }
-            QuickToggle(
-                "Check UDP", R.drawable.ic_tabler_activity, checkUdp, Modifier.weight(1f),
-            ) { checkUdp = it; Settings.putBool(context, "checkUdp", it) }
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            QuickToggle(
-                "LAN sharing", R.drawable.ic_tabler_world_share, lanSharing, Modifier.weight(1f),
-            ) { lanSharing = it; Settings.putBool(context, "lanSharing", it) }
-            QuickToggle(
-                "Start on boot", R.drawable.ic_tabler_power, startOnBoot, Modifier.weight(1f),
-            ) { startOnBoot = it; Settings.putBool(context, "startOnBoot", it) }
-        }
         Spacer(Modifier.height(18.dp))
     }
 }
@@ -741,30 +719,6 @@ private fun MiniTag(text: String) {
             .background(NexColors.Accent.copy(alpha = 0.35f))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
-}
-
-@Composable
-private fun QuickToggle(
-    label: String,
-    @DrawableRes icon: Int,
-    checked: Boolean,
-    modifier: Modifier = Modifier,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(22.dp))
-            .background(NexColors.Surface)
-            .padding(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(icon), null, tint = NexColors.AccentSoft, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.weight(1f))
-            NexSwitch(checked, onCheckedChange)
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-    }
 }
 
 /* ---------------- Configs ---------------- */
@@ -1362,7 +1316,7 @@ private fun SettingsScreen(
                     ) { onThemeMode(ThemeMode.Dark) }
                 }
             }
-            ToggleRow("Dynamic colors", dynamicColors) { onDynamicColors(it) }
+            ToggleRow("Dynamic colors", dynamicColors, R.drawable.ic_tabler_palette) { onDynamicColors(it) }
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Connection") {
@@ -1372,16 +1326,16 @@ private fun SettingsScreen(
                     if (it in 1024..65534) Settings.putInt(context, "localPort", it)
                 }
             }, KeyboardType.Number)
-            ToggleRow("Auto reconnect", autoReconnect) {
+            ToggleRow("Auto reconnect", autoReconnect, R.drawable.ic_tabler_refresh) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
             }
-            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch) {
+            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch, R.drawable.ic_tabler_shield_lock) {
                 killSwitch = it; Settings.putBool(context, "killSwitch", it)
             }
-            ToggleRow("Check UDP after connect", checkUdp) {
+            ToggleRow("Check UDP after connect", checkUdp, R.drawable.ic_tabler_activity) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
             }
-            ToggleRow("LAN sharing (SOCKS/HTTP on 0.0.0.0)", lanSharing) {
+            ToggleRow("LAN sharing (SOCKS/HTTP on 0.0.0.0)", lanSharing, R.drawable.ic_tabler_world_share) {
                 lanSharing = it; Settings.putBool(context, "lanSharing", it)
             }
             if (lanSharing) {
@@ -1390,10 +1344,10 @@ private fun SettingsScreen(
                     fontSize = 11.5.sp, color = NexColors.Amber,
                 )
             }
-            ToggleRow("Start after device reboot", startOnBoot) {
+            ToggleRow("Start after device reboot", startOnBoot, R.drawable.ic_tabler_power) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
-            ToggleRow("Logs", logsEnabled) { onLogsEnabled(it) }
+            ToggleRow("Logs", logsEnabled, R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
             var batteryExempt by remember { mutableStateOf(false) }
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
@@ -1407,7 +1361,7 @@ private fun SettingsScreen(
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
-            ToggleRow("Ignore battery optimizations", batteryExempt) {
+            ToggleRow("Ignore battery optimizations", batteryExempt, R.drawable.ic_tabler_battery_charging) {
                 if (!batteryExempt) {
                     runCatching {
                         context.startActivity(
@@ -1431,7 +1385,7 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Per-app proxy") {
-            ToggleRow("Only selected apps use the tunnel", perApp) {
+            ToggleRow("Only selected apps use the tunnel", perApp, R.drawable.ic_tabler_apps) {
                 perApp = it; Settings.putBool(context, "perApp", it)
             }
             Row(
@@ -1628,11 +1582,23 @@ fun NexSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    @DrawableRes icon: Int? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(
+                painterResource(icon), null,
+                tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp),
+            )
+            Spacer(Modifier.size(13.dp))
+        }
         Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
         NexSwitch(checked, onCheckedChange)
     }
