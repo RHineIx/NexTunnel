@@ -18,6 +18,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -45,6 +47,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,13 +80,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -134,6 +138,8 @@ import app.nextunnel.data.Settings
 import app.nextunnel.engine.LinkParser
 import app.nextunnel.engine.LogLine
 import app.nextunnel.engine.TunnelState
+import app.nextunnel.engine.UpdateInfo
+import app.nextunnel.engine.UpdateManager
 import app.nextunnel.model.Protocol
 import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
@@ -178,7 +184,7 @@ private fun screenRank(screen: String): Int = when (screen) {
     else -> Tab.entries.indexOfFirst { it.name == screen }.coerceAtLeast(0)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun NexTunnelApp() {
     val context = LocalContext.current
@@ -200,6 +206,19 @@ fun NexTunnelApp() {
         mutableStateOf(Settings.getLong(context, "selectedId", configs.firstOrNull()?.id ?: 0L))
     }
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    val currentVersion = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "0.0.0"
+    }
+    LaunchedEffect(Unit) {
+        if (Settings.getBool(context, "autoUpdateCheck", true)) {
+            updateInfo = withContext(Dispatchers.IO) {
+                runCatching { UpdateManager.check(currentVersion) }.getOrNull()
+            }
+        }
+    }
     fun persist() = ConfigStore.save(context, configs.toList())
 
     // Import from an opened .nex file or nex:// link.
@@ -431,6 +450,8 @@ fun NexTunnelApp() {
                                 dynamicColors = it
                                 Settings.putBool(context, "dynamicColors", it)
                             },
+                            updateInfo = updateInfo,
+                            onUpdateFound = { updateInfo = it },
                             logsEnabled = logsEnabled,
                             onLogsEnabled = {
                                 logsEnabled = it
@@ -475,7 +496,7 @@ fun NexTunnelApp() {
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    BottomNav(current = tab, editing = editing, logsEnabled = logsEnabled) {
+                    BottomNav(current = tab, editing = editing, logsEnabled = logsEnabled, updateBadge = updateInfo != null) {
                         dismissInput()
                         tab = it
                         editing = false
@@ -486,6 +507,7 @@ fun NexTunnelApp() {
         }
       }
     }
+
 }
 
 
@@ -1288,6 +1310,8 @@ private fun SettingsScreen(
     dynamicColors: Boolean,
     onThemeMode: (ThemeMode) -> Unit,
     onDynamicColors: (Boolean) -> Unit,
+    updateInfo: UpdateInfo?,
+    onUpdateFound: (UpdateInfo?) -> Unit,
     logsEnabled: Boolean,
     onLogsEnabled: (Boolean) -> Unit,
     configs: List<TunnelConfig>,
@@ -1305,6 +1329,11 @@ private fun SettingsScreen(
     var dns1 by remember { mutableStateOf(Settings.getString(context, "dns1", "1.1.1.1")) }
     var dns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
+    val currentVersion = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "0.0.0"
+    }
 
     GlassScrollPage(header = { ScreenTitle("Settings") }) {
         SectionCard("Appearance") {
@@ -1417,6 +1446,166 @@ private fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
+        SectionCard("Updates") {
+            var autoUpdate by remember {
+                mutableStateOf(Settings.getBool(context, "autoUpdateCheck", true))
+            }
+            var updateStatus by remember { mutableStateOf("") }
+            var checking by remember { mutableStateOf(false) }
+            var downloadProgress by remember { mutableStateOf(-1) }
+            var downloadId by remember { mutableStateOf(-1L) }
+            ToggleRow("Automatic updates", autoUpdate, R.drawable.ic_tabler_refresh) {
+                autoUpdate = it; Settings.putBool(context, "autoUpdateCheck", it)
+            }
+            AnimatedVisibility(
+                visible = updateInfo != null,
+                enter = expandVertically(tween(380, easing = NexMotionEasing)) +
+                    fadeIn(tween(300, easing = NexMotionEasing)),
+                exit = shrinkVertically(tween(280, easing = NexMotionEasing)) +
+                    fadeOut(tween(200, easing = NexMotionEasing)),
+            ) {
+              if (updateInfo != null) {
+                Column {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(9.dp).clip(CircleShape)
+                            .background(Color(0xFFE5484D)),
+                    )
+                    Spacer(Modifier.size(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Update available",
+                            fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                            color = NexColors.TextPrimary,
+                        )
+                        Text(
+                            "v$currentVersion  →  v${updateInfo.version}",
+                            fontSize = 12.5.sp, color = NexColors.Teal,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (downloadProgress >= 0) {
+                    Spacer(Modifier.height(12.dp))
+                    val smoothProgress by animateFloatAsState(
+                        targetValue = downloadProgress / 100f,
+                        animationSpec = tween(650, easing = NexMotionEasing),
+                        label = "updateProgress",
+                    )
+                    LinearProgressIndicator(
+                        progress = { smoothProgress },
+                        drawStopIndicator = {},
+                        modifier = Modifier.fillMaxWidth()
+                            .height(6.dp).clip(RoundedCornerShape(999.dp)),
+                        color = NexColors.Teal,
+                        trackColor = NexColors.SurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Downloading… $downloadProgress%",
+                        fontSize = 12.5.sp, color = NexColors.TextSecondary,
+                    )
+                }
+                }
+              }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(modifier = Modifier.weight(1f)) {
+                    SecondaryButton(R.drawable.ic_tabler_refresh, if (checking) "Checking…" else "Check now") {
+                        if (!checking) {
+                            checking = true; updateStatus = ""
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    runCatching { UpdateManager.check(currentVersion) }
+                                }
+                                checking = false
+                                result.onSuccess { info ->
+                                    // Always publish the result so a stale badge
+                                    // clears when the release is gone/up to date.
+                                    onUpdateFound(info)
+                                    if (info == null) {
+                                        updateStatus = "You are on the latest version (v$currentVersion)"
+                                    }
+                                }.onFailure { updateStatus = "Check failed — no connection?" }
+                            }
+                        }
+                    }
+                }
+                if (updateInfo != null) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        PrimaryButton(
+                            if (downloadProgress >= 0) R.drawable.ic_tabler_x
+                            else R.drawable.ic_tabler_download,
+                            if (downloadProgress >= 0) "Cancel" else "Download now",
+                        ) {
+                            if (downloadProgress >= 0) {
+                                if (downloadId >= 0) {
+                                    val dm = context.getSystemService(
+                                        android.app.DownloadManager::class.java,
+                                    )
+                                    dm.remove(downloadId)
+                                    Settings.putLong(context, "updateDownloadId", -1L)
+                                }
+                                downloadId = -1L
+                                downloadProgress = -1
+                                updateStatus = "Download cancelled"
+                            } else {
+                                updateStatus = ""
+                                if (updateInfo.apkUrl.isEmpty()) {
+                                    UpdateManager.openPage(context, updateInfo.pageUrl)
+                                } else {
+                                    downloadProgress = 0
+                                    scope.launch {
+                                        val id = runCatching {
+                                            UpdateManager.enqueueDownload(context, updateInfo)
+                                        }.getOrNull()
+                                        if (id != null) {
+                                            downloadId = id
+                                            Settings.putLong(context, "updateDownloadId", id)
+                                        }
+                                        if (id == null) {
+                                            downloadProgress = -1
+                                            updateStatus = "Download failed — check your connection and retry"
+                                        } else {
+                                            while (downloadProgress >= 0) {
+                                                val pct = withContext(Dispatchers.IO) {
+                                                    UpdateManager.downloadProgress(context, id)
+                                                }
+                                                when {
+                                                    pct == 100 -> {
+                                                        downloadProgress = -1
+                                                        if (!UpdateManager.installDownloaded(context, id)) {
+                                                            updateStatus =
+                                                                "Downloaded — open it from Downloads to install"
+                                                        }
+                                                        break
+                                                    }
+                                                    pct == -1 -> {
+                                                        downloadProgress = -1
+                                                        updateStatus =
+                                                            "Download failed — check your connection and retry"
+                                                        break
+                                                    }
+                                                    pct >= 0 -> downloadProgress = pct
+                                                }
+                                                kotlinx.coroutines.delay(600)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (updateStatus.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(updateStatus, fontSize = 12.5.sp, color = NexColors.TextSecondary)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
         SectionCard("About") {
             Row(
                 modifier = Modifier
@@ -1480,7 +1669,7 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Version 1.7.0",
+            "Version $currentVersion",
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
@@ -1679,7 +1868,7 @@ private fun bottomNavSlots(width: Int, spacing: Int, logsProgress: Float): List<
 }
 
 @Composable
-private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
+private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, updateBadge: Boolean = false, onSelect: (Tab) -> Unit) {
     val logsProgress by animateFloatAsState(
         targetValue = if (logsEnabled) 1f else 0f,
         animationSpec = tween(320, easing = NexMotionEasing),
@@ -1776,14 +1965,26 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                             .then(if (isLogs) Modifier.wrapContentWidth(unbounded = true) else Modifier),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Icon(
-                            painterResource(tab.icon), tab.label,
+                        Box {
+                            Icon(
+                                painterResource(tab.icon), tab.label,
                             tint = animateColorAsState(
                                 if (selected) NexColors.AccentSoft else NexColors.TextSecondary,
                                 tween(200, easing = NexMotionEasing), label = "navIcon",
                             ).value,
-                            modifier = Modifier.size(23.dp),
-                        )
+                                modifier = Modifier.size(23.dp),
+                            )
+                            if (tab == Tab.Settings && updateBadge) {
+                                Box(
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                        .offset(x = 5.dp, y = (-3).dp)
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFE5484D))
+                                        .border(1.5.dp, NexColors.Surface, CircleShape),
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(3.dp))
                         Text(
                             tab.label, fontSize = 11.sp, maxLines = 1,
@@ -1842,15 +2043,16 @@ fun PrimaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         interactionSource = press,
-        modifier = Modifier.fillMaxWidth().height(56.dp).pressFeedback(press),
+        modifier = Modifier.fillMaxWidth().height(54.dp).pressFeedback(press),
         shape = RoundedCornerShape(20.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = NexColors.Accent, contentColor = NexColors.OnAccent,
         ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
     ) {
         Icon(painterResource(icon), null, modifier = Modifier.size(19.dp))
         Spacer(Modifier.size(8.dp))
-        Text(text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Text(text, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1)
     }
 }
 
@@ -1860,7 +2062,7 @@ fun SecondaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         interactionSource = press,
-        modifier = Modifier.fillMaxWidth().height(52.dp).pressFeedback(press),
+        modifier = Modifier.fillMaxWidth().height(54.dp).pressFeedback(press),
         shape = RoundedCornerShape(18.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = NexColors.SurfaceVariant,
