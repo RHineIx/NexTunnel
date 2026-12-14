@@ -139,8 +139,10 @@ jobs:
             # Re-running for the same tag: replace the assets in place.
             gh release upload "$TAG" dist/* --clobber
           else
+            EXTRA=""
+            case "$TAG" in *-*) EXTRA="--prerelease" ;; esac
             gh release create "$TAG" dist/* \
               --title "NexTunnel $TAG" \
-              --generate-notes
+              --generate-notes $EXTRA
           fi
           echo "Published: ${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG"
