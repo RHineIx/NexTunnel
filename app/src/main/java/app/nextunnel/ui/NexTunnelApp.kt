@@ -1340,31 +1340,6 @@ private fun SettingsScreen(
     var dns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
-        if (uri != null) runCatching {
-            context.contentResolver.openOutputStream(uri)?.use {
-                it.write(app.nextunnel.engine.NexFile.exportAll(configs))
-            }
-        }
-    }
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
-                }.getOrDefault(ByteArray(0))
-            }
-            val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes))
-                app.nextunnel.engine.NexFile.importAll(bytes)
-            else parseImportText(String(bytes, Charsets.UTF_8))
-            if (parsed.isNotEmpty()) onImport(parsed)
-        }
-    }
-
     GlassScrollPage(header = { ScreenTitle("Settings") }) {
         SectionCard("Appearance") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1473,21 +1448,6 @@ private fun SettingsScreen(
                 Text("Select apps", fontSize = 15.sp, modifier = Modifier.weight(1f))
                 Text("$perAppCount selected", fontSize = 12.5.sp, color = NexColors.TextSecondary)
                 Icon(painterResource(R.drawable.ic_tabler_chevron_right), null, tint = NexColors.TextSecondary, modifier = Modifier.size(19.dp))
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        SectionCard("Backup") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_upload, "Export configs") {
-                        exportLauncher.launch("nextunnel-backup.nex")
-                    }
-                }
-                Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_download, "Import backup") {
-                        importLauncher.launch(arrayOf("*/*"))
-                    }
-                }
             }
         }
         Spacer(Modifier.height(14.dp))
