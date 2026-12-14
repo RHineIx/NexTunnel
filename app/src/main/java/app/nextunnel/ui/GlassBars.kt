@@ -179,7 +179,7 @@ private fun HeaderBackdrop(modifier: Modifier, height: Dp) {
                     .fillMaxSize()
                     .hazeEffect(state) {
                         backgroundColor = color
-                        blurRadius = 24.dp
+                        blurRadius = 30.dp
                         this.mask = mask
                         tints = listOf(HazeTint(Color.Transparent))
                         fallbackTint = HazeTint(Color.Transparent)
@@ -211,12 +211,12 @@ internal fun Modifier.navigationGlass(): Modifier {
         state?.blurEnabled == true
     return if (blurAvailable && state != null) {
         this.hazeEffect(state) {
-            blurRadius = 24.dp
+            blurRadius = 30.dp
             backgroundColor = background
             tints = listOf(HazeTint(Color.Transparent))
             fallbackTint = HazeTint(surface)
             noiseFactor = 0f
-        }.background(surface.copy(alpha = 0.72f))
+        }.background(surface.copy(alpha = 0.62f))
     } else {
         this.background(surface)
     }

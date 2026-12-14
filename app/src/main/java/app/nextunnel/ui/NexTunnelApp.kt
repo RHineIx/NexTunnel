@@ -1875,7 +1875,7 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, upda
         label = "navLogsProgress",
     )
     val spacing = 4.dp
-    val capsuleColor = NexColors.SurfaceVariant
+    val capsuleColor = NexColors.SurfaceVariant.copy(alpha = 0.55f)
     val capsuleAlpha by animateFloatAsState(
         targetValue = if (editing) 0f else 1f,
         animationSpec = tween(200, easing = NexMotionEasing),
