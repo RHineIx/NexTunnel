@@ -1490,6 +1490,68 @@ private fun SettingsScreen(
                 }
             }
         }
+        Spacer(Modifier.height(14.dp))
+        SectionCard("About") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .motionClickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/RHineIx")),
+                            )
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_brand_telegram), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.size(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Telegram", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("@RHineIx", fontSize = 12.sp, color = NexColors.TextSecondary)
+                }
+                Icon(
+                    painterResource(R.drawable.ic_tabler_chevron_right), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .motionClickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    android.net.Uri.parse("https://github.com/RHineIx/NexTunnel"),
+                                ),
+                            )
+                        }
+                    }
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_brand_github), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp),
+                )
+                Spacer(Modifier.size(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("GitHub", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("RHineIx/NexTunnel", fontSize = 12.sp, color = NexColors.TextSecondary)
+                }
+                Icon(
+                    painterResource(R.drawable.ic_tabler_chevron_right), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         Spacer(Modifier.height(20.dp))
         Text(
             "Version 1.6.0",
