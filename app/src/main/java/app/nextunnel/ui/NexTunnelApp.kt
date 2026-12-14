@@ -215,7 +215,7 @@ fun NexTunnelApp() {
     LaunchedEffect(Unit) {
         if (Settings.getBool(context, "autoUpdateCheck", true)) {
             updateInfo = withContext(Dispatchers.IO) {
-                runCatching { UpdateManager.check(currentVersion) }.getOrNull()
+                runCatching { UpdateManager.check(context, currentVersion) }.getOrNull()
             }
         }
     }
@@ -1518,7 +1518,7 @@ private fun SettingsScreen(
                             checking = true; updateStatus = ""
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) {
-                                    runCatching { UpdateManager.check(currentVersion) }
+                                    runCatching { UpdateManager.check(context, currentVersion) }
                                 }
                                 checking = false
                                 result.onSuccess { info ->

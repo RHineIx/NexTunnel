@@ -15,9 +15,27 @@ object UpdateManager {
     private const val LATEST =
         "https://api.github.com/repos/RHineIx/NexTunnel/releases/latest"
 
-    /** Newer stable release, or null if up to date. Throws on failure. */
-    fun check(currentVersion: String): UpdateInfo? {
-        val conn = URL(LATEST).openConnection() as HttpURLConnection
+    /**
+     * Newer stable release, or null if up to date. Throws on failure.
+     * When the tunnel is up, route through its local SOCKS proxy: the app
+     * itself is excluded from the VPN, so a direct request would leave on
+     * the carrier network (which blocks GitHub for this user).
+     */
+    fun check(context: Context, currentVersion: String): UpdateInfo? {
+        val proxy = if (TunnelState.connected.value) {
+            val port = app.nextunnel.data.Settings.getInt(context, "localPort", 10808)
+            java.net.Proxy(
+                java.net.Proxy.Type.SOCKS,
+                java.net.InetSocketAddress("127.0.0.1", port),
+            )
+        } else java.net.Proxy.NO_PROXY
+        return runCatching { checkVia(proxy, currentVersion) }
+            .recoverCatching { checkVia(java.net.Proxy.NO_PROXY, currentVersion) }
+            .getOrThrow()
+    }
+
+    private fun checkVia(proxy: java.net.Proxy, currentVersion: String): UpdateInfo? {
+        val conn = URL(LATEST).openConnection(proxy) as HttpURLConnection
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         conn.setRequestProperty("User-Agent", "NexTunnel")
         conn.connectTimeout = 10_000
