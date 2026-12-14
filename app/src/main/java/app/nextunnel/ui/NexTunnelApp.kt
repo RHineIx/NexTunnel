@@ -45,6 +45,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1655,13 +1657,47 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
     )
     val spacing = 4.dp
 
-    Row(
+    // Sliding capsule: one indicator that moves between tabs.
+    val visibleTabs = Tab.entries.filter { it != Tab.Logs || logsProgress > 0f }
+    val weights = visibleTabs.map { if (it == Tab.Logs) logsProgress else 1f }
+    val selectedIndex = visibleTabs.indexOf(current).coerceAtLeast(0)
+    val capsulePos by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = tween(350, easing = NexMotionEasing),
+        label = "navCapsule",
+    )
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
             .padding(6.dp),
+    ) {
+        val totalWeight = weights.sum()
+        val gaps = spacing * (visibleTabs.size - 1)
+        val unit = (maxWidth - gaps) / totalWeight
+        // Interpolate capsule x/width between neighbouring slots.
+        val from = capsulePos.toInt().coerceIn(0, visibleTabs.lastIndex)
+        val to = (from + 1).coerceAtMost(visibleTabs.lastIndex)
+        val frac = (capsulePos - from).coerceIn(0f, 1f)
+        fun slotX(i: Int) = unit * weights.take(i).sum() + spacing * i
+        fun slotW(i: Int) = unit * weights[i]
+        val capsuleX = slotX(from) + (slotX(to) - slotX(from)) * frac
+        val capsuleW = slotW(from) + (slotW(to) - slotW(from)) * frac
+        if (!editing) {
+            Box(
+                modifier = Modifier
+                    .offset(x = capsuleX)
+                    .width(capsuleW)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(NexColors.SurfaceVariant),
+            )
+        }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Tab.entries.forEach { tab ->
             key(tab) {
@@ -1679,12 +1715,6 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                             .weight(if (isLogs) logsProgress else 1f)
                             .alpha(if (isLogs) logsProgress else 1f)
                             .clip(RoundedCornerShape(24.dp))
-                            .background(
-                                animateColorAsState(
-                                    if (selected) NexColors.SurfaceVariant else Color.Transparent,
-                                    tween(200, easing = NexMotionEasing), label = "navSel",
-                                ).value,
-                            )
                             .then(
                                 if (interactive) Modifier.motionClickable { onSelect(tab) }
                                 else Modifier.clearAndSetSemantics {},
@@ -1713,6 +1743,7 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                 }
             }
         }
+    }
     }
 }
 
@@ -1761,7 +1792,7 @@ fun SecondaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         interactionSource = press,
-        modifier = Modifier.fillMaxWidth().height(52.dp).pressFeedback(press),
+        modifier = Modifier.fillMaxWidth().height(56.dp).pressFeedback(press),
         shape = RoundedCornerShape(18.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = NexColors.SurfaceVariant,
