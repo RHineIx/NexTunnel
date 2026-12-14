@@ -69,6 +69,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -96,6 +97,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -114,6 +119,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -144,6 +150,7 @@ import org.json.JSONArray
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 val LocalHazeState = androidx.compose.runtime.compositionLocalOf<HazeState?> { null }
 
@@ -1644,54 +1651,109 @@ private fun ThemeOption(
     }
 }
 
+private data class NavSlot(val start: Int, val end: Int) {
+    val width: Int get() = end - start
+}
+
+// Logical (start-to-end) pixel bounds, shared by measurement and drawing.
+// Keep all four identities stable even when Logs has zero width.
+private fun bottomNavSlots(width: Int, spacing: Int, logsProgress: Float): List<NavSlot> {
+    val progress = logsProgress.coerceIn(0f, 1f)
+    val gap = spacing.coerceIn(0, width / 3)
+    val logsGap = (gap * progress).roundToInt()
+    val unit = (width - 2 * gap - logsGap) / (3f + progress)
+    val homeEnd = unit.roundToInt()
+    val configsEnd = (2 * unit).roundToInt() + gap
+    val logsEnd = ((2 + progress) * unit).roundToInt() + gap + logsGap
+    return listOf(
+        NavSlot(0, homeEnd),
+        NavSlot(homeEnd + gap, configsEnd),
+        NavSlot(configsEnd + logsGap, logsEnd),
+        NavSlot(logsEnd + gap, width),
+    )
+}
+
 @Composable
 private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSelect: (Tab) -> Unit) {
-    // Keep the Haze surface at a fixed size. One progress value drives both
-    // the optional slot and its gap, so Row always distributes the full width.
     val logsProgress by animateFloatAsState(
         targetValue = if (logsEnabled) 1f else 0f,
         animationSpec = tween(320, easing = NexMotionEasing),
         label = "navLogsProgress",
     )
     val spacing = 4.dp
+    val capsuleColor = NexColors.SurfaceVariant
+    val capsuleAlpha by animateFloatAsState(
+        targetValue = if (editing) 0f else 1f,
+        animationSpec = tween(200, easing = NexMotionEasing),
+        label = "navCapsuleAlpha",
+    )
 
-    Row(
+    // Blend the old and new slot bounds directly, not their list indices.
+    // Retarget from the current animated position on rapid taps, and do not
+    // shrink the capsule as it passes an intermediate (possibly hidden) tab.
+    val selectionWeights = Tab.entries.map { tab ->
+        key(tab) {
+            animateFloatAsState(
+                targetValue = if (tab == current) 1f else 0f,
+                animationSpec = tween(350, easing = NexMotionEasing),
+                label = "navCapsule${tab.name}",
+            )
+        }
+    }
+    val visibleTabs = Tab.entries.filter { it != Tab.Logs || logsProgress > 0f }
+
+    Layout(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
             .navigationGlass()
             .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
-            .padding(6.dp),
-    ) {
-        Tab.entries.forEach { tab ->
-            key(tab) {
-                val isLogs = tab == Tab.Logs
-                // Row weights must be positive. At zero, remove the entire
-                // Logs slot, including its gap and semantics.
-                if (!isLogs || logsProgress > 0f) {
-                    if (tab != Tab.Home) {
-                        Spacer(Modifier.width(if (isLogs) spacing * logsProgress else spacing))
+            .padding(6.dp)
+            .drawBehind {
+                if (capsuleAlpha > 0f && size.width > 0f && size.height > 0f) {
+                    val slots = bottomNavSlots(size.width.roundToInt(), spacing.roundToPx(), logsProgress)
+                    var start = 0f
+                    var end = 0f
+                    var total = 0f
+                    selectionWeights.forEachIndexed { index, state ->
+                        val weight = state.value.coerceIn(0f, 1f)
+                        start += slots[index].start * weight
+                        end += slots[index].end * weight
+                        total += weight
                     }
+                    if (total > 0f) {
+                        val left = (start / total).coerceIn(0f, size.width)
+                        val right = (end / total).coerceIn(left, size.width)
+                        val capsuleWidth = right - left
+                        if (capsuleWidth > 0f) {
+                            val x = if (layoutDirection == LayoutDirection.Rtl) size.width - right else left
+                            val radius = minOf(24.dp.toPx(), capsuleWidth / 2f, size.height / 2f)
+                            drawRoundRect(
+                                color = capsuleColor,
+                                topLeft = Offset(x, 0f),
+                                size = Size(capsuleWidth, size.height),
+                                cornerRadius = CornerRadius(radius),
+                                alpha = capsuleAlpha,
+                            )
+                        }
+                    }
+                }
+            },
+        content = {
+            visibleTabs.forEach { tab ->
+                key(tab) {
+                    val isLogs = tab == Tab.Logs
                     val selected = tab == current && !editing
                     val interactive = !isLogs || (logsEnabled && logsProgress == 1f)
                     Column(
                         modifier = Modifier
-                            .weight(if (isLogs) logsProgress else 1f)
                             .alpha(if (isLogs) logsProgress else 1f)
                             .clip(RoundedCornerShape(24.dp))
-                            .background(
-                                animateColorAsState(
-                                    if (selected) NexColors.SurfaceVariant else Color.Transparent,
-                                    tween(200, easing = NexMotionEasing), label = "navSel",
-                                ).value,
-                            )
                             .then(
                                 if (interactive) Modifier.motionClickable { onSelect(tab) }
                                 else Modifier.clearAndSetSemantics {},
                             )
                             .padding(vertical = 8.dp)
-                            // Clip the entering/exiting slot instead of shrinking
-                            // its icon or changing its text height during motion.
                             .then(if (isLogs) Modifier.wrapContentWidth(unbounded = true) else Modifier),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -1711,6 +1773,23 @@ private fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, onSe
                         )
                     }
                 }
+            }
+        },
+    ) { measurables, constraints ->
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+        val slots = bottomNavSlots(width, spacing.roundToPx(), logsProgress)
+        val placeables = measurables.mapIndexed { index, measurable ->
+            val slot = slots[visibleTabs[index].ordinal]
+            measurable.measure(
+                constraints.copy(minWidth = slot.width, maxWidth = slot.width, minHeight = 0),
+            )
+        }
+        val height = (placeables.maxOfOrNull { it.height } ?: 0)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(width, height) {
+            placeables.forEachIndexed { index, placeable ->
+                val slot = slots[visibleTabs[index].ordinal]
+                placeable.placeRelative(slot.start, (height - placeable.height) / 2)
             }
         }
     }
