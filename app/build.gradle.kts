@@ -30,7 +30,8 @@ android {
             // upgrade in place over the debug builds. Swap in a real keystore
             // signing config here if that ever changes.
             signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
