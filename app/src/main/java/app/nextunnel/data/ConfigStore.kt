@@ -9,25 +9,101 @@ import org.json.JSONObject
 import java.io.File
 
 object ConfigStore {
-    private fun file(ctx: Context) = File(ctx.filesDir, "configs.json")
+    private fun file(ctx: Context) = File(ctx.filesDir, "configs.enc")
+    private fun legacyFile(ctx: Context) = File(ctx.filesDir, "configs.json")
 
+    // AES-256-GCM with a non-exportable Android Keystore key, so configs
+    // (server, UUID, passwords, keys) are never plaintext at rest.
+    private fun key(): javax.crypto.SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry("nextunnel-configs", null) as? java.security.KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        val gen = javax.crypto.KeyGenerator.getInstance(
+            android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore",
+        )
+        gen.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                "nextunnel-configs",
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+            ).setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun encrypt(plain: String): ByteArray {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, key())
+        return cipher.iv + cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun decrypt(data: ByteArray): String {
+        require(data.size > 12) { "config store too short" }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE, key(),
+            javax.crypto.spec.GCMParameterSpec(128, data.copyOfRange(0, 12)),
+        )
+        return String(cipher.doFinal(data.copyOfRange(12, data.size)), Charsets.UTF_8)
+    }
+
+    private fun parse(text: String): List<TunnelConfig> {
+        val arr = JSONArray(text)
+        // Purge the old built-in demo configs (ids 1-4 on example.net).
+        return (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
+            .filterNot { it.id in 1L..4L && it.server.endsWith("example.net") }
+    }
+
+    @Synchronized
     fun load(ctx: Context): List<TunnelConfig> {
         val f = file(ctx)
-        if (!f.exists()) return emptyList()
+        val legacy = legacyFile(ctx)
+        if (f.exists()) {
+            try {
+                return parse(decrypt(f.readBytes()))
+            } catch (e: Exception) {
+                // Never let a later save overwrite an unreadable store:
+                // keep the blob aside (still encrypted) for recovery, then
+                // fall back to any plaintext legacy file below.
+                val broken = File(ctx.filesDir, "configs.enc.broken")
+                if (!broken.exists()) runCatching { f.renameTo(broken) }
+                else runCatching { f.delete() }
+            }
+        }
+        if (!legacy.exists()) return emptyList()
         return try {
-            val arr = JSONArray(f.readText())
-            // Purge the old built-in demo configs (ids 1-4 on example.net).
-            (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
-                .filterNot { it.id in 1L..4L && it.server.endsWith("example.net") }
+            val configs = parse(legacy.readText())
+            // Migrate plaintext configs.json to encrypted storage. save()
+            // verifies the encrypted copy before deleting the legacy file.
+            save(ctx, configs)
+            configs
         } catch (e: Exception) {
             emptyList()
         }
     }
 
+    @Synchronized
     fun save(ctx: Context, configs: List<TunnelConfig>) {
         val arr = JSONArray()
         configs.forEach { arr.put(toJson(it)) }
-        file(ctx).writeText(arr.toString())
+        val plain = arr.toString()
+        val target = file(ctx)
+        // Atomic replace: write a temp file, verify it decrypts back to the
+        // same text, then rename over the store. A crash mid-write can
+        // never truncate the only copy of the configs.
+        val tmp = File(ctx.filesDir, "configs.enc.tmp")
+        tmp.writeBytes(encrypt(plain))
+        check(decrypt(tmp.readBytes()) == plain) { "config store verify failed" }
+        if (!tmp.renameTo(target)) {
+            target.delete()
+            check(tmp.renameTo(target)) { "config store rename failed" }
+        }
+        // Plaintext legacy is removed only after the encrypted copy is in
+        // place and verified.
+        legacyFile(ctx).delete()
     }
 
     fun toJson(c: TunnelConfig): JSONObject = JSONObject().apply {

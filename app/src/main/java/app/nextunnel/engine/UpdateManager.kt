@@ -29,9 +29,9 @@ object UpdateManager {
                 java.net.InetSocketAddress("127.0.0.1", port),
             )
         } else java.net.Proxy.NO_PROXY
-        return runCatching { checkVia(proxy, currentVersion) }
-            .recoverCatching { checkVia(java.net.Proxy.NO_PROXY, currentVersion) }
-            .getOrThrow()
+        // Connected: tunnel only, never fall back to a direct carrier
+        // request. Disconnected: direct is the only path.
+        return checkVia(proxy, currentVersion)
     }
 
     private fun checkVia(proxy: java.net.Proxy, currentVersion: String): UpdateInfo? {
@@ -50,7 +50,8 @@ object UpdateManager {
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
                     if (a.optString("name").endsWith(".apk")) {
-                        apkUrl = a.optString("browser_download_url")
+                        val url = a.optString("browser_download_url")
+                        if (url.startsWith("https://github.com/")) apkUrl = url
                         break
                     }
                 }

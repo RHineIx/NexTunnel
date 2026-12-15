@@ -66,7 +66,7 @@ class NexVpnService : VpnService() {
         TunnelState.logsEnabled = Settings.getBool(this, "logsEnabled", false)
         val configs = ConfigStore.load(this)
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
-        val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+        val config = configs.firstOrNull { it.id == selectedId }
         if (config == null) {
             TunnelState.log("ERROR", "No config selected")
             TunnelState.connecting.value = false
@@ -80,7 +80,6 @@ class NexVpnService : VpnService() {
             return
         }
         val socksPort = Settings.getInt(this, "localPort", 10808)
-        val lanSharing = Settings.getBool(this, "lanSharing", false)
         val dns1 = Settings.getString(this, "dns1", "1.1.1.1")
         val dns2 = Settings.getString(this, "dns2", "9.9.9.9")
 
@@ -89,7 +88,7 @@ class NexVpnService : VpnService() {
         startForegroundNotification(config.name)
 
         // 1) Core engine with local SOCKS inbound.
-        if (!EngineManager.startEngine(this, config, socksPort, lanSharing, dns1, dns2)) {
+        if (!EngineManager.startEngine(this, config, socksPort, dns1, dns2)) {
             TunnelState.connecting.value = false
             stopSelf()
             return
@@ -103,16 +102,23 @@ class NexVpnService : VpnService() {
             .addRoute("0.0.0.0", 0)
             .setBlocking(false)
         // DNS servers for the TUN (plain IPs only; DoH URLs go to Xray DNS).
-        listOf(dns1, dns2).filter { it.matches(Regex("[0-9.]+")) }
+        listOf(dns1, dns2).filter { ip -> ip.split(".").let { it.size == 4 && it.all { o -> o.toIntOrNull() in 0..255 } } }
             .ifEmpty { listOf("1.1.1.1") }
             .forEach { runCatching { builder.addDnsServer(it) } }
         // Per-app proxy: only selected apps enter the tunnel.
         val perApp = Settings.getBool(this, "perApp", false)
         val allowedApps = Settings.getStringSet(this, "perAppPackages")
-        if (perApp && allowedApps.isNotEmpty()) {
+        if (perApp) {
             var added = 0
             allowedApps.forEach { pkg ->
                 if (pkg != packageName) runCatching { builder.addAllowedApplication(pkg); added++ }
+            }
+            if (added == 0) {
+                TunnelState.log("ERROR", "Per-app proxy on but no valid apps selected")
+                EngineManager.stopAll()
+                TunnelState.connecting.value = false
+                stopSelf()
+                return
             }
             TunnelState.log("INFO", "Per-app proxy: $added app(s) routed through tunnel")
         } else {
@@ -230,12 +236,12 @@ class NexVpnService : VpnService() {
         val pfd = tunInterface ?: return false
         val configs = ConfigStore.load(this)
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
-        val config = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+        val config = configs.firstOrNull { it.id == selectedId }
             ?: return false
+        if (config.expired) return false
         val socksPort = Settings.getInt(this, "localPort", 10808)
         if (!EngineManager.startEngine(
                 this, config, socksPort,
-                Settings.getBool(this, "lanSharing", false),
                 Settings.getString(this, "dns1", "1.1.1.1"),
                 Settings.getString(this, "dns2", "9.9.9.9"),
             )

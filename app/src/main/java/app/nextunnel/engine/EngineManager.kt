@@ -25,8 +25,13 @@ object TunnelState {
     // when disabled, log() is a no-op and nothing is retained.
     @Volatile var logsEnabled = false
 
-    fun log(level: String, message: String) {
+    fun log(level: String, rawMessage: String) {
         if (!logsEnabled) return
+        // Engine lines can contain server IPs/hosts/UUIDs (locked configs
+        // included); redact before retention so copy/export cannot leak.
+        val message = rawMessage
+            .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "•••")
+            .replace(Regex("\\b\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?\\b"), "•••")
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = LogLine(level, time, message)
         logs.update { (it + entry).takeLast(1000) }
@@ -44,7 +49,7 @@ object EngineManager {
         File(ctx.applicationInfo.nativeLibraryDir, name)
 
     /** Starts the core engine (legacy/modern/ssh) with a local SOCKS inbound. */
-    fun startEngine(ctx: Context, config: TunnelConfig, socksPort: Int, lanSharing: Boolean, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): Boolean {
+    fun startEngine(ctx: Context, config: TunnelConfig, socksPort: Int, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): Boolean {
         stopAll()
         val isSsh = config.protocol == Protocol.SSH || config.protocol == Protocol.SSH_DNSTT
         var effective = config
@@ -52,24 +57,31 @@ object EngineManager {
             if (!startDnstt(ctx, config)) return false
             effective = config.copy(server = "127.0.0.1", port = 7300, injectMode = "direct")
         }
-        val json = if (isSsh) ConfigBuilder.sshJson(effective, socksPort, lanSharing)
-        else ConfigBuilder.xrayJson(config, socksPort, lanSharing, dns1, dns2)
-        val configFile = File(ctx.filesDir, "active-config.json")
-        configFile.writeText(json)
+        val json = if (isSsh) ConfigBuilder.sshJson(effective, socksPort)
+        else ConfigBuilder.xrayJson(config, socksPort, dns1, dns2)
+        // Clean leftovers from older versions; the config itself is fed
+        // to the engine over stdin and never written to disk.
+        ctx.filesDir.listFiles { f ->
+            f.name.startsWith("active-config") && f.name.endsWith(".json")
+        }?.forEach { runCatching { it.delete() } }
         val bin = nativeLib(ctx, config.engineLib)
         if (!bin.exists()) {
             TunnelState.log("ERROR", "Engine binary missing: ${config.engineLib}")
             return false
         }
         TunnelState.log("INFO", "Starting ${config.coreLabel} (${config.engineLib})")
-        TunnelState.log("DEBUG", "Config written: ${configFile.absolutePath}")
-        return try {
-            val pb = ProcessBuilder(bin.absolutePath, configFile.absolutePath)
+                return try {
+            val pb = ProcessBuilder(bin.absolutePath, "-")
             pb.redirectErrorStream(true)
             pb.environment()["HOME"] = ctx.filesDir.absolutePath
             pb.environment()["TMPDIR"] = ctx.cacheDir.absolutePath
             val p = pb.start()
             engineProcess = p
+            Thread {
+                runCatching {
+                    p.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                }
+            }.apply { isDaemon = true }.start()
             Thread {
               try {
                 // Collapse repeated engine lines (e.g. hundreds of
@@ -229,7 +241,8 @@ object EngineManager {
         }
     }
 
-    fun isEngineAlive(): Boolean = engineProcess?.alive() == true
+    fun isEngineAlive(): Boolean = engineProcess?.alive() == true &&
+        (dnsttProcess == null || dnsttProcess?.alive() == true)
 
     fun isTunAlive(): Boolean = runCatching { tproxy.TProxyIsRunning() }.getOrDefault(false)
 

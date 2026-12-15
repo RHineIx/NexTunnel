@@ -44,7 +44,14 @@ func main() {
 	if len(os.Args) < 2 {
 		fail(fmt.Errorf("usage: nexssh <config.json>"))
 	}
-	data, err := os.ReadFile(os.Args[1])
+	// "-" reads the config from stdin, so credentials never touch disk.
+	var data []byte
+	var err error
+	if os.Args[1] == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(os.Args[1])
+	}
 	if err != nil {
 		fail(err)
 	}

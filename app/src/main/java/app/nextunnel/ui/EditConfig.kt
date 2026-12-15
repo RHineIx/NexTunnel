@@ -119,6 +119,8 @@ fun EditConfigScreen(
             security = if (isSsh) Security.NONE else security,
             detail = detail,
             pingMs = initial?.pingMs ?: 0,
+            locked = initial?.locked ?: false,
+            expiresAt = initial?.expiresAt ?: 0L,
             uuid = uuid.trim(), password = password, username = username.trim(),
             privateKey = privateKey,
             network = network, sni = sni.trim(), host = host.trim(), path = path.trim(),

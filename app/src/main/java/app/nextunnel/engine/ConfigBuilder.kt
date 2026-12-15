@@ -9,8 +9,8 @@ import org.json.JSONObject
 object ConfigBuilder {
 
     /** Full Xray JSON with local SOCKS (+HTTP) inbound. */
-    fun xrayJson(c: TunnelConfig, socksPort: Int, lanSharing: Boolean, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): String {
-        val listen = if (lanSharing) "0.0.0.0" else "127.0.0.1"
+    fun xrayJson(c: TunnelConfig, socksPort: Int, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): String {
+        val listen = "127.0.0.1"
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning").put("access", "none"))
         root.put(
@@ -42,7 +42,7 @@ object ConfigBuilder {
                 "rules", JSONArray()
                     .put(
                         JSONObject().put("type", "field")
-                            .put("inboundTag", JSONArray().put("socks-in"))
+                            .put("inboundTag", JSONArray().put("socks-in").put("http-in"))
                             .put("port", 53).put("network", "udp,tcp")
                             .put("outboundTag", "dns-out"),
                     )
@@ -185,8 +185,8 @@ object ConfigBuilder {
     }
 
     /** JSON for the SSH engine binary. */
-    fun sshJson(c: TunnelConfig, socksPort: Int, lanSharing: Boolean): String {
-        val listen = if (lanSharing) "0.0.0.0" else "127.0.0.1"
+    fun sshJson(c: TunnelConfig, socksPort: Int): String {
+        val listen = "127.0.0.1"
         return JSONObject()
             .put("server", c.server).put("port", c.port)
             .put("username", c.username).put("password", c.password)

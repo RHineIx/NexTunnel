@@ -57,13 +57,26 @@ object NexFile {
     }
 
     private fun gunzip(data: ByteArray): ByteArray = runCatching {
-        java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(data)).use { it.readBytes() }
+        java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(data)).use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                require(out.size() <= 2_000_000) { "payload too large" }
+            }
+            out.toByteArray()
+        }
     }.getOrDefault(data)
 
     fun isNexFile(bytes: ByteArray): Boolean =
         bytes.size > 6 && MAGIC.indices.all { bytes[it] == MAGIC[it] }
 
-    fun export(config: TunnelConfig, locked: Boolean, expiresAt: Long): ByteArray {
+    fun export(config: TunnelConfig, lockedIn: Boolean, expiresAtIn: Long): ByteArray {
+        // Never weaken existing protection through re-export.
+        val locked = lockedIn || config.locked
+        val expiresAt = listOf(expiresAtIn, config.expiresAt).filter { it > 0 }.minOrNull() ?: 0L
         val header = JSONObject()
             .put("v", 1)
             .put("name", config.name)

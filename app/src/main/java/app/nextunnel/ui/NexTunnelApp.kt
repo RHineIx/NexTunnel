@@ -186,7 +186,7 @@ private fun screenRank(screen: String): Int = when (screen) {
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun NexTunnelApp() {
+fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> Unit = {}) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(Tab.Home) }
     var editing by remember { mutableStateOf(false) }
@@ -207,6 +207,7 @@ fun NexTunnelApp() {
     }
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var pendingImport by remember { mutableStateOf<List<TunnelConfig>?>(null) }
     val currentVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -222,41 +223,64 @@ fun NexTunnelApp() {
     fun persist() = ConfigStore.save(context, configs.toList())
 
     // Import from an opened .nex file or nex:// link.
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        val activity = context as? android.app.Activity ?: return@LaunchedEffect
-        val uri = activity.intent?.data ?: return@LaunchedEffect
-        activity.intent.data = null
+    androidx.compose.runtime.LaunchedEffect(importUri) {
+        val uri = importUri ?: return@LaunchedEffect
+        onImportUriConsumed()
         val imported = withContext(Dispatchers.IO) {
             runCatching {
                 if (uri.scheme == "nex") {
                     listOfNotNull(app.nextunnel.engine.NexFile.fromLink(uri.toString()))
                 } else {
-                    val bytes = context.contentResolver.openInputStream(uri)?.readBytes()
-                        ?: ByteArray(0)
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { readBounded(it) } ?: ByteArray(0)
                     if (app.nextunnel.engine.NexFile.isNexFile(bytes))
                         app.nextunnel.engine.NexFile.importAll(bytes)
                     else parseImportText(String(bytes, Charsets.UTF_8))
                 }
             }.getOrDefault(emptyList())
         }
-        if (imported.isNotEmpty()) {
-            val wasEmpty = configs.isEmpty()
-            configs.addAll(imported)
-            persist()
-            if (wasEmpty) {
-                selectedId = imported.first().id
-                Settings.putLong(context, "selectedId", imported.first().id)
-            }
-            tab = Tab.Configs
-            TunnelState.log("INFO", "Imported ${imported.size} config(s)")
-        }
+        // External links/files require explicit confirmation and are
+        // never auto-selected.
+        if (imported.isNotEmpty()) pendingImport = imported
     }
+    NexAnimatedDialog(pendingImport) { imported, motion ->
+        AlertDialog(
+            modifier = motion,
+            onDismissRequest = { pendingImport = null },
+            containerColor = NexColors.Surface,
+            title = { Text("Import config?", color = NexColors.TextPrimary) },
+            text = {
+                Text(
+                    imported.joinToString("\n") {
+                        if (it.locked) "${it.name} · Locked" else "${it.name} · ${it.protocol.label}"
+                    },
+                    color = NexColors.TextSecondary, fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    configs.addAll(imported)
+                    persist()
+                    pendingImport = null
+                    tab = Tab.Configs
+                }) { Text("Import", color = NexColors.AccentSoft) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) {
+                    Text("Cancel", color = NexColors.TextSecondary)
+                }
+            },
+        )
+    }
+
     fun select(config: TunnelConfig) {
         val changed = selectedId != config.id
         selectedId = config.id
         Settings.putLong(context, "selectedId", config.id)
         // Switching config while connected restarts the tunnel on the new
         // config automatically, no manual reconnect needed.
+        if (changed && (connected || connecting) && config.expired) {
+            NexVpnService.stop(context)
+        }
         if (changed && (connected || connecting) && !config.expired) {
             TunnelState.log("INFO", "Switching to ${config.name}, reconnecting…")
             NexVpnService.stop(context)
@@ -539,7 +563,7 @@ private fun HomeScreen(
                         append("Tunnel")
                     },
                     fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Black,
                     color = NexColors.TextPrimary,
                 )
             }
@@ -632,14 +656,14 @@ private fun HomeScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        selected?.let { "${it.protocol.label} · ${it.detail}" }
+                        selected?.let { when { it.locked -> "Locked"; it.expired -> "Expired"; else -> "${it.protocol.label} · ${it.detail}" } }
                             ?: "Add a config to get started",
                         fontSize = 13.sp, color = NexColors.TextSecondary,
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MiniTag("SOCKS :$localPort")
-                        if (selected != null) MiniTag(selected.coreLabel)
+                        if (selected != null && !selected.locked) MiniTag(selected.coreLabel)
                     }
                 }
             }
@@ -696,9 +720,18 @@ private fun HomeScreen(
                 }
                 Spacer(Modifier.size(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(selected.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(selected.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        if (selected.locked) {
+                            Spacer(Modifier.size(6.dp))
+                            Icon(
+                                painterResource(R.drawable.ic_tabler_lock), "Locked",
+                                tint = NexColors.TextSecondary, modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                     Text(
-                        "${selected.endpoint} · ${selected.detail}",
+                        when { selected.locked -> "Locked"; selected.expired -> "Expired"; else -> "${selected.endpoint} · ${selected.detail}" },
                         fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     )
                 }
@@ -776,6 +809,7 @@ private fun ConfigsScreen(
     var importError by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<TunnelConfig?>(null) }
     var qrTarget by remember { mutableStateOf<TunnelConfig?>(null) }
+    var scanOpen by remember { mutableStateOf(false) }
     var pinging by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     fun ping(config: TunnelConfig) {
@@ -807,7 +841,7 @@ private fun ConfigsScreen(
             scope.launch {
                 val bytes = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.readBytes() ?: ByteArray(0)
+                        context.contentResolver.openInputStream(uri)?.use { readBounded(it) } ?: ByteArray(0)
                     }.getOrDefault(ByteArray(0))
                 }
                 val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
@@ -825,8 +859,17 @@ private fun ConfigsScreen(
             scope.launch {
                 val text = withContext(Dispatchers.IO) {
                     runCatching {
-                        val bmp = context.contentResolver.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it)
+                        val bmp = run {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            context.contentResolver.openInputStream(uri)?.use {
+                                BitmapFactory.decodeStream(it, null, bounds)
+                            }
+                            var sample = 1
+                            while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+                            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                            context.contentResolver.openInputStream(uri)?.use {
+                                BitmapFactory.decodeStream(it, null, opts)
+                            }
                         } ?: return@runCatching null
                         decodeQr(bmp)
                     }.getOrNull()
@@ -915,6 +958,23 @@ private fun ConfigsScreen(
         )
     }
 
+    if (scanOpen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { scanOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+        QrScanScreen(
+            onResult = { text ->
+                scanOpen = false
+                val parsed = parseImportText(text)
+                if (parsed.isNotEmpty()) onImport(parsed)
+                else TunnelState.log("ERROR", "QR scan: no valid config in code")
+            },
+            onClose = { scanOpen = false },
+        )
+        }
+    }
+
     NexAnimatedDialog(qrTarget) { target, motion ->
         val link = remember(target) { app.nextunnel.engine.NexFile.toLink(target, target.locked, target.expiresAt) }
         val qrBitmap = remember(link) { encodeQr(link) }
@@ -937,6 +997,15 @@ private fun ConfigsScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     Text(link.take(64) + "…", fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 2)
+                    Spacer(Modifier.height(14.dp))
+                    SecondaryButton(R.drawable.ic_tabler_download, "Save image") {
+                        if (qrBitmap != null && saveQrImage(context, target.name, qrBitmap)) {
+                            TunnelState.log("INFO", "QR image saved to Pictures/NexTunnel")
+                        } else {
+                            TunnelState.log("ERROR", "QR image save failed")
+                        }
+                        qrTarget = null
+                    }
                 }
             },
             confirmButton = {
@@ -958,6 +1027,9 @@ private fun ConfigsScreen(
     GlassScrollPage(header = { ScreenTitle("Configs") }) {
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             ImportAction(R.drawable.ic_tabler_link, "Link", Modifier.weight(1f)) { importOpen = true }
+            ImportAction(R.drawable.ic_tabler_scan, "Scan QR", Modifier.weight(1f)) {
+                scanOpen = true
+            }
             ImportAction(R.drawable.ic_tabler_qrcode, "QR image", Modifier.weight(1f)) {
                 qrImageLauncher.launch("image/*")
             }
@@ -1050,7 +1122,7 @@ private fun ConfigsScreen(
                             },
                             fontSize = 13.sp, fontWeight = FontWeight.Bold, color = NexColors.Teal,
                         )
-                        Text(config.coreLabel, fontSize = 11.sp, color = NexColors.TextSecondary)
+                        if (!config.locked) Text(config.coreLabel, fontSize = 11.sp, color = NexColors.TextSecondary)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1106,6 +1178,18 @@ private fun parseImportText(text: String): List<TunnelConfig> {
     }.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
 }
 
+private fun readBounded(input: java.io.InputStream, limit: Int = 2_000_000): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        out.write(buf, 0, n)
+        if (out.size() > limit) return ByteArray(0)
+    }
+    return out.toByteArray()
+}
+
 private fun decodeQr(bitmap: Bitmap): String? {
     val width = bitmap.width
     val height = bitmap.height
@@ -1125,6 +1209,37 @@ private fun encodeQr(text: String): Bitmap? = runCatching {
     }
     bmp
 }.getOrNull()
+
+/** Saves the QR as a PNG under Pictures/NexTunnel via MediaStore. */
+private fun saveQrImage(context: android.content.Context, name: String, qr: Bitmap): Boolean =
+    runCatching {
+        val padded = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(padded)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        canvas.drawBitmap(
+            qr, null,
+            android.graphics.Rect(64, 64, 960, 960),
+            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG),
+        )
+        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "config" }
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "NexTunnel-$safeName-qr.png")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                put(
+                    android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_PICTURES + "/NexTunnel",
+                )
+            }
+        }
+        val uri = context.contentResolver.insert(
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values,
+        ) ?: return@runCatching false
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            padded.compress(Bitmap.CompressFormat.PNG, 100, out)
+        } ?: return@runCatching false
+        true
+    }.getOrDefault(false)
 
 /* ---------------- Logs ---------------- */
 
@@ -1322,7 +1437,6 @@ private fun SettingsScreen(
     var autoReconnect by remember { mutableStateOf(Settings.getBool(context, "autoReconnect", true)) }
     var checkUdp by remember { mutableStateOf(Settings.getBool(context, "checkUdp", true)) }
     var killSwitch by remember { mutableStateOf(Settings.getBool(context, "killSwitch", false)) }
-    var lanSharing by remember { mutableStateOf(Settings.getBool(context, "lanSharing", false)) }
     var perApp by remember { mutableStateOf(Settings.getBool(context, "perApp", false)) }
     var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
     var localPort by remember { mutableStateOf(Settings.getInt(context, "localPort", 10808).toString()) }
@@ -1375,15 +1489,6 @@ private fun SettingsScreen(
             }
             ToggleRow("Check UDP after connect", checkUdp, R.drawable.ic_tabler_activity) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
-            }
-            ToggleRow("LAN sharing (SOCKS/HTTP on 0.0.0.0)", lanSharing, R.drawable.ic_tabler_world_share) {
-                lanSharing = it; Settings.putBool(context, "lanSharing", it)
-            }
-            if (lanSharing) {
-                Text(
-                    "Warning: anyone on your Wi-Fi can use the proxy without a password.",
-                    fontSize = 11.5.sp, color = NexColors.Amber,
-                )
             }
             ToggleRow("Start after device reboot", startOnBoot, R.drawable.ic_tabler_power) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)

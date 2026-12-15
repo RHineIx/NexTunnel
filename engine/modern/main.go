@@ -45,11 +45,18 @@ func main() {
 	if len(os.Args) < 2 || len(os.Args) > 3 {
 		fail(fmt.Errorf("usage: nexmodern <config.json> [--check]"))
 	}
-	configFile, err := os.Open(os.Args[1])
-	if err != nil {
-		fail(err)
+	// "-" reads the config from stdin, so credentials never touch disk.
+	var configFile *os.File
+	if os.Args[1] == "-" {
+		configFile = os.Stdin
+	} else {
+		f, err := os.Open(os.Args[1])
+		if err != nil {
+			fail(err)
+		}
+		defer f.Close()
+		configFile = f
 	}
-	defer configFile.Close()
 	config, err := core.LoadConfig("json", configFile)
 	if err != nil {
 		fail(err)
