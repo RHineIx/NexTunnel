@@ -11,3 +11,8 @@
 
 .kotlin
 /app/src/main/jniLibs/
+
+# Generated .nex key shares and local key material: never commit
+/engine/nexfile/generated/
+*.nexkey
+nexfile-master-key.txt

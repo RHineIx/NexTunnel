@@ -14,6 +14,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        app.nextunnel.engine.NexFile.init(this)
         importUri.value = intent?.data
         enableEdgeToEdge()
         setContent {

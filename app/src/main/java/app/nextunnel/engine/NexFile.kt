@@ -9,15 +9,68 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * .nex config file: AES-256-GCM encrypted, key assembled inside the
- * native libnexfile.so (never present as a plain string in dex).
+ * .nex config file: AES-256-GCM encrypted. The master key is injected
+ * at build time from a CI secret and compiled into libnexfile.so as 8
+ * scattered XOR shares (see tools/gen-nexfile-key.py); it never exists
+ * in this repository. Shares are fetched one by one and combined in
+ * memory, and the last share is bound to the release signing
+ * certificate, so a repackaged APK derives the wrong key.
  * Layout: magic "NEX1" | headerLen(2B BE) | header JSON | nonce(12B) | ciphertext
- * Header: {v, name, locked, expiresAt} — also bound as GCM AAD so it
- * cannot be tampered with (e.g. extending expiry) without breaking auth.
+ * Header: {v, keyId, name, locked, expiresAt} — also bound as GCM AAD
+ * so it cannot be tampered with (e.g. extending expiry) without
+ * breaking auth. Format v2 rotated the key after v1's key had been
+ * committed to the public repository; v1 files no longer import.
  */
 object NexFile {
     init { System.loadLibrary("nexfile") }
-    private external fun nativeKey(): ByteArray
+    private external fun nativeShare(index: Int, certHash: ByteArray): ByteArray
+
+    @Volatile
+    private var certHash: ByteArray = ByteArray(32)
+
+    /** Call once from MainActivity so release builds can unmask the
+     *  certificate-bound key share. */
+    fun init(context: android.content.Context) {
+        certHash = runCatching {
+            val pm = context.packageManager
+            val certs = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
+                ).signingInfo?.apkContentsSigners
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_SIGNATURES,
+                ).signatures
+            }
+            val der = certs?.firstOrNull()?.toByteArray() ?: return
+            java.security.MessageDigest.getInstance("SHA-256").digest(der)
+        }.getOrDefault(ByteArray(32))
+    }
+
+    private fun assembleKey(): ByteArray {
+        val key = ByteArray(32)
+        for (i in 0 until 8) {
+            val share = nativeShare(i, certHash)
+            for (j in 0 until 32) key[j] = (key[j].toInt() xor share[j].toInt()).toByte()
+            share.fill(0)
+        }
+        return key
+    }
+
+    private fun cipher(mode: Int, nonce: ByteArray, header: ByteArray): Cipher {
+        val key = assembleKey()
+        try {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            c.updateAAD(header)
+            return c
+        } finally {
+            key.fill(0)
+        }
+    }
 
     private val MAGIC = byteArrayOf('N'.code.toByte(), 'E'.code.toByte(), 'X'.code.toByte(), '1'.code.toByte())
 
@@ -78,7 +131,8 @@ object NexFile {
         val locked = lockedIn || config.locked
         val expiresAt = listOf(expiresAtIn, config.expiresAt).filter { it > 0 }.minOrNull() ?: 0L
         val header = JSONObject()
-            .put("v", 1)
+            .put("v", 2)
+            .put("keyId", "k2")
             .put("name", config.name)
             .put("locked", locked)
             .put("expiresAt", expiresAt)
@@ -88,10 +142,7 @@ object NexFile {
                 .toString().toByteArray(Charsets.UTF_8),
         )
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(header)
-        val ct = cipher.doFinal(payload)
+        val ct = cipher(Cipher.ENCRYPT_MODE, nonce, header).doFinal(payload)
         return MAGIC +
             byteArrayOf((header.size shr 8).toByte(), header.size.toByte()) +
             header + nonce + ct
@@ -105,13 +156,22 @@ object NexFile {
             val header = bytes.copyOfRange(6, 6 + headerLen)
             val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
             val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
-            cipher.updateAAD(header)
-            val arr = org.json.JSONArray(String(gunzip(cipher.doFinal(ct)), Charsets.UTF_8))
+            val arr = org.json.JSONArray(
+                String(gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct)), Charsets.UTF_8),
+            )
+            val h = JSONObject(String(header, Charsets.UTF_8))
+            if (h.optInt("v", 0) != 2) return emptyList()
             (0 until arr.length()).map { i ->
-                ConfigStore.fromJson(arr.getJSONObject(i))
-                    .copy(id = System.currentTimeMillis() + i)
+                // Header protection applies to every config in the file,
+                // exactly as in single import; payload values can only
+                // strengthen it, never weaken it.
+                val cfg = ConfigStore.fromJson(arr.getJSONObject(i))
+                cfg.copy(
+                    id = System.currentTimeMillis() + i,
+                    locked = cfg.locked || h.optBoolean("locked", false),
+                    expiresAt = listOf(cfg.expiresAt, h.optLong("expiresAt", 0L))
+                        .filter { it > 0 }.minOrNull() ?: 0L,
+                )
             }
         }.getOrDefault(emptyList())
     }
@@ -138,16 +198,15 @@ object NexFile {
         val header = bytes.copyOfRange(6, 6 + headerLen)
         val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
         val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(nativeKey(), "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(header)
-        val payload = gunzip(cipher.doFinal(ct))
+        val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
         val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)))
         val h = JSONObject(String(header, Charsets.UTF_8))
+        if (h.optInt("v", 0) != 2) return null
         cfg.copy(
             id = System.currentTimeMillis(),
-            locked = h.optBoolean("locked", false),
-            expiresAt = h.optLong("expiresAt", 0L),
+            locked = cfg.locked || h.optBoolean("locked", false),
+            expiresAt = listOf(cfg.expiresAt, h.optLong("expiresAt", 0L))
+                .filter { it > 0 }.minOrNull() ?: 0L,
         )
     }.getOrNull()
 }

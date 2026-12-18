@@ -46,10 +46,21 @@ echo "==> libhev-socks5-tunnel.so  (hev-socks5-tunnel, NDK)"
 (cd "$HEV_BUILD" && "${NDK:?set NDK=/path/to/android-ndk}/ndk-build" \
   APP_ABI=arm64-v8a -j"$(nproc)" >/dev/null)
 cp "$HEV_BUILD/libs/arm64-v8a/libhev-socks5-tunnel.so" "$OUT/"
-# libnexfile.so: .nex file key assembly (JNI, NDK clang).
+# libnexfile.so: .nex key shares (JNI, NDK clang). The master key is
+# injected via NEXFILE_MASTER_KEY (CI secret) and turned into scattered
+# XOR shares by the generator; generated sources are deleted right
+# after compiling so key material never lingers in the tree. Without
+# the env var a development key is used (see gen-nexfile-key.py).
 echo "==> libnexfile.so  (nexfile, NDK)"
+python3 tools/gen-nexfile-key.py
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
-  -shared -fPIC -O2 -s -Wl,-z,max-page-size=16384 -o "$OUT/libnexfile.so" engine/nexfile/nexfile.c
+  -shared -fPIC -O3 -fvisibility=hidden -s -Wl,-z,max-page-size=16384 \
+  -o "$OUT/libnexfile.so" \
+  engine/nexfile/nexfile.c engine/nexfile/generated/part0.c \
+  engine/nexfile/generated/part1.c engine/nexfile/generated/part2.c
+if [ -z "${NEXFILE_KEEP_GENERATED:-}" ]; then
+  rm -rf engine/nexfile/generated
+fi
 
 ls -lh "$OUT"
 echo "Engines built. Now: ./gradlew assembleDebug"

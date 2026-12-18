@@ -80,7 +80,18 @@ jobs:
         shell: bash
         env:
           NDK: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-        run: tools/build-engines.sh
+          # .nex master key: injected only here, turned into scattered
+          # native shares at build time, never present in the repo.
+          # The build fails if the secret is missing instead of
+          # silently shipping the development key.
+          NEXFILE_MASTER_KEY: ${{ secrets.NEXFILE_MASTER_KEY }}
+          NEXFILE_REQUIRE_KEY: "1"
+        run: |
+          if [ -z "$NEXFILE_MASTER_KEY" ]; then
+            echo "::error::NEXFILE_MASTER_KEY secret is not set"
+            exit 1
+          fi
+          tools/build-engines.sh
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

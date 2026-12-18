@@ -20,6 +20,12 @@ tools/build-engines.sh   # build the arm64 engine binaries
 ./gradlew assembleDebug  # build the APK
 ```
 
+The .nex master key is not in this repository: release builds inject
+it from the `NEXFILE_MASTER_KEY` CI secret and compile it into
+`libnexfile.so` as scattered native shares. Local builds without that
+environment variable use a development key, so .nex files exported
+from a local build do not open in release builds and vice versa.
+
 ## Stack
 
 Kotlin · Jetpack Compose · Material 3 · Go engines · arm64-v8a · minSdk 24
