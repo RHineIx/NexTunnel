@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,52 @@ import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
 import java.util.UUID
 
+
+/**
+ * Editor draft held outside the composition so rotation (which
+ * recreates the activity) does not lose typed input. rememberSaveable
+ * on ~37 fields at once blew up the Kotlin compiler, so field state
+ * lives here instead, keyed by the edited config id.
+ */
+private object EditorDraft {
+    var ownerId: Long = Long.MIN_VALUE
+    val values = mutableMapOf<String, Any?>()
+}
+
+/**
+ * Drops the editor draft when the editor is left deliberately (back or
+ * save), so reopening the same config — or a new one — starts from the
+ * saved values, not stale unsaved input. Rotation does not call this.
+ */
+internal fun clearEditorDraft() {
+    EditorDraft.ownerId = Long.MIN_VALUE
+    EditorDraft.values.clear()
+}
+
+@Composable
+private fun <T> draftState(ownerId: Long, key: String, initial: T): MutableState<T> {
+    if (EditorDraft.ownerId != ownerId) {
+        EditorDraft.ownerId = ownerId
+        EditorDraft.values.clear()
+    }
+    return remember(ownerId, key) {
+        val backing = mutableStateOf(
+            @Suppress("UNCHECKED_CAST")
+            (EditorDraft.values[key] as? T) ?: initial,
+        )
+        object : MutableState<T> {
+            override var value: T
+                get() = backing.value
+                set(v) {
+                    backing.value = v
+                    EditorDraft.values[key] = v
+                }
+            override fun component1(): T = value
+            override fun component2(): (T) -> Unit = { value = it }
+        }
+    }
+}
+
 /**
  * Full config editor (DarkTunnel-style customization):
  * every protocol field is editable, TLS can be disabled (security none ->
@@ -62,44 +109,45 @@ fun EditConfigScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    var protocol by remember { mutableStateOf(initial?.protocol ?: Protocol.VLESS) }
-    var security by remember { mutableStateOf(initial?.security ?: Security.NONE) }
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var server by remember { mutableStateOf(initial?.server ?: "") }
-    var port by remember { mutableStateOf((initial?.port ?: 443).toString()) }
-    var uuid by remember { mutableStateOf(initial?.uuid ?: "") }
-    var password by remember { mutableStateOf(initial?.password ?: "") }
-    var username by remember { mutableStateOf(initial?.username ?: "") }
-    var privateKey by remember { mutableStateOf(initial?.privateKey ?: "") }
-    var network by remember { mutableStateOf(initial?.network ?: "tcp") }
-    var sni by remember { mutableStateOf(initial?.sni ?: "") }
-    var host by remember { mutableStateOf(initial?.host ?: "") }
-    var path by remember { mutableStateOf(initial?.path ?: "") }
-    var serviceName by remember { mutableStateOf(initial?.serviceName ?: "") }
-    var flow by remember { mutableStateOf(initial?.flow ?: "") }
-    var fingerprint by remember { mutableStateOf(initial?.fingerprint ?: "chrome") }
-    var publicKey by remember { mutableStateOf(initial?.publicKey ?: "") }
-    var shortId by remember { mutableStateOf(initial?.shortId ?: "") }
-    var spiderX by remember { mutableStateOf(initial?.spiderX ?: "") }
-    var alterId by remember { mutableStateOf((initial?.alterId ?: 0).toString()) }
-    var method by remember { mutableStateOf(initial?.method ?: "aes-256-gcm") }
-    var encryption by remember {
-        mutableStateOf(initial?.encryption ?: if (protocol == Protocol.VMESS) "auto" else "none")
-    }
-    var injectMode by remember { mutableStateOf(initial?.injectMode ?: "direct") }
-    var payload by remember { mutableStateOf(initial?.payload ?: "") }
-    var proxyHost by remember { mutableStateOf(initial?.proxyHost ?: "") }
-    var proxyPort by remember { mutableStateOf(if ((initial?.proxyPort ?: 0) > 0) initial!!.proxyPort.toString() else "") }
-    var injectPort by remember { mutableStateOf(if ((initial?.injectPort ?: 0) > 0) initial!!.injectPort.toString() else "") }
-    var bufferSize by remember { mutableStateOf((initial?.bufferSize ?: 32768).toString()) }
-    var dnsttDomain by remember { mutableStateOf(initial?.dnsttDomain ?: "") }
-    var dnsttPubKey by remember { mutableStateOf(initial?.dnsttPubKey ?: "") }
-    var dnsServer by remember { mutableStateOf(initial?.dnsServer ?: "8.8.8.8:53") }
-    var allowInsecure by remember { mutableStateOf(initial?.allowInsecure ?: false) }
-    var alpn by remember { mutableStateOf(initial?.alpn ?: "h2,http/1.1") }
-    var headerType by remember { mutableStateOf(initial?.headerType ?: "none") }
-    var muxEnabled by remember { mutableStateOf(initial?.muxEnabled ?: false) }
-    var error by remember { mutableStateOf("") }
+    var protocol by draftState(initial?.id ?: -1L, "protocol", initial?.protocol ?: Protocol.VLESS)
+    var security by draftState(initial?.id ?: -1L, "security", initial?.security ?: Security.NONE)
+    var name by draftState(initial?.id ?: -1L, "name", initial?.name ?: "")
+    var server by draftState(initial?.id ?: -1L, "server", initial?.server ?: "")
+    var port by draftState(initial?.id ?: -1L, "port", (initial?.port ?: 443).toString())
+    var uuid by draftState(initial?.id ?: -1L, "uuid", initial?.uuid ?: "")
+    var password by draftState(initial?.id ?: -1L, "password", initial?.password ?: "")
+    var username by draftState(initial?.id ?: -1L, "username", initial?.username ?: "")
+    var privateKey by draftState(initial?.id ?: -1L, "privateKey", initial?.privateKey ?: "")
+    var network by draftState(initial?.id ?: -1L, "network", initial?.network ?: "tcp")
+    var sni by draftState(initial?.id ?: -1L, "sni", initial?.sni ?: "")
+    var host by draftState(initial?.id ?: -1L, "host", initial?.host ?: "")
+    var path by draftState(initial?.id ?: -1L, "path", initial?.path ?: "")
+    var serviceName by draftState(initial?.id ?: -1L, "serviceName", initial?.serviceName ?: "")
+    var flow by draftState(initial?.id ?: -1L, "flow", initial?.flow ?: "")
+    var fingerprint by draftState(initial?.id ?: -1L, "fingerprint", initial?.fingerprint ?: "chrome")
+    var publicKey by draftState(initial?.id ?: -1L, "publicKey", initial?.publicKey ?: "")
+    var shortId by draftState(initial?.id ?: -1L, "shortId", initial?.shortId ?: "")
+    var spiderX by draftState(initial?.id ?: -1L, "spiderX", initial?.spiderX ?: "")
+    var alterId by draftState(initial?.id ?: -1L, "alterId", (initial?.alterId ?: 0).toString())
+    var method by draftState(initial?.id ?: -1L, "method", initial?.method ?: "aes-256-gcm")
+    var encryption by draftState(
+        initial?.id ?: -1L, "encryption",
+        initial?.encryption ?: if (protocol == Protocol.VMESS) "auto" else "none",
+    )
+    var injectMode by draftState(initial?.id ?: -1L, "injectMode", initial?.injectMode ?: "direct")
+    var payload by draftState(initial?.id ?: -1L, "payload", initial?.payload ?: "")
+    var proxyHost by draftState(initial?.id ?: -1L, "proxyHost", initial?.proxyHost ?: "")
+    var proxyPort by draftState(initial?.id ?: -1L, "proxyPort", if ((initial?.proxyPort ?: 0) > 0) initial!!.proxyPort.toString() else "")
+    var injectPort by draftState(initial?.id ?: -1L, "injectPort", if ((initial?.injectPort ?: 0) > 0) initial!!.injectPort.toString() else "")
+    var bufferSize by draftState(initial?.id ?: -1L, "bufferSize", (initial?.bufferSize ?: 32768).toString())
+    var dnsttDomain by draftState(initial?.id ?: -1L, "dnsttDomain", initial?.dnsttDomain ?: "")
+    var dnsttPubKey by draftState(initial?.id ?: -1L, "dnsttPubKey", initial?.dnsttPubKey ?: "")
+    var dnsServer by draftState(initial?.id ?: -1L, "dnsServer", initial?.dnsServer ?: "8.8.8.8:53")
+    var allowInsecure by draftState(initial?.id ?: -1L, "allowInsecure", initial?.allowInsecure ?: false)
+    var alpn by draftState(initial?.id ?: -1L, "alpn", initial?.alpn ?: "h2,http/1.1")
+    var headerType by draftState(initial?.id ?: -1L, "headerType", initial?.headerType ?: "none")
+    var muxEnabled by draftState(initial?.id ?: -1L, "muxEnabled", initial?.muxEnabled ?: false)
+    var error by draftState(initial?.id ?: -1L, "error", "")
 
     val isSsh = protocol == Protocol.SSH || protocol == Protocol.SSH_DNSTT
 
@@ -163,9 +211,9 @@ fun EditConfigScreen(
         return ""
     }
 
-    var nexLocked by remember { mutableStateOf(false) }
-    var nexExpiry by remember { mutableStateOf("") } // yyyy-MM-dd, blank = never
-    var showDatePicker by remember { mutableStateOf(false) }
+    var nexLocked by draftState(initial?.id ?: -1L, "nexLocked", false)
+    var nexExpiry by draftState(initial?.id ?: -1L, "nexExpiry", "") // yyyy-MM-dd, blank = never
+    var showDatePicker by draftState(initial?.id ?: -1L, "showDatePicker", false)
     fun nexExpiresAt(): Long = runCatching {
         if (nexExpiry.isBlank()) 0L
         else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)

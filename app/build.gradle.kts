@@ -30,6 +30,20 @@ android {
         // is public. Falls back to the debug key when unset.
         create("release") {
             val ksPath = System.getenv("KEYSTORE_PATH")
+            // Partial signing config is always a mistake (e.g. a missing
+            // CI secret): fail loudly instead of signing with empty
+            // credentials. Fully unset still falls back to debug for
+            // local test builds; CI fails earlier on missing secrets.
+            val signingEnv = listOf(
+                "KEYSTORE_PATH", "KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD",
+            )
+            val present = signingEnv.filter { !System.getenv(it).isNullOrBlank() }
+            if (present.isNotEmpty() && present.size < signingEnv.size) {
+                throw GradleException(
+                    "Incomplete release signing config, missing: " +
+                        (signingEnv - present.toSet()).joinToString(", "),
+                )
+            }
             if (!ksPath.isNullOrBlank()) {
                 storeFile = file(ksPath)
                 storePassword = System.getenv("KEYSTORE_PASSWORD")

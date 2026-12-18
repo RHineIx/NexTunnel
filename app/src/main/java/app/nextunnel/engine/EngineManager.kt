@@ -32,6 +32,11 @@ object TunnelState {
         val message = rawMessage
             .replace(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "•••")
             .replace(Regex("\\b\\d{1,3}(\\.\\d{1,3}){3}(:\\d+)?\\b"), "•••")
+            // Hostnames/SNI can identify a locked config's server.
+            .replace(
+                Regex("(?i)\\b[a-z0-9-]+(\\.[a-z0-9-]+)+\\.(com|net|org|io|online|site|xyz|top|info|me|co|app|dev|cloud|link|live|pro|ir|iq)\\b(:\\d+)?"),
+                "•••",
+            )
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = LogLine(level, time, message)
         logs.update { (it + entry).takeLast(1000) }
@@ -45,20 +50,45 @@ object EngineManager {
     private val tproxy = hev.htproxy.TProxyService()
     private var dnsttProcess: Process? = null
 
+    // Per-session credentials for the loopback SOCKS inbound. Generated
+    // on every engine start so no other app can use the tunnel through
+    // 127.0.0.1 or squat the port and impersonate the engine.
+    @Volatile var socksUser: String = ""
+        private set
+    @Volatile var socksPass: String = ""
+        private set
+
+    private fun newSessionCredentials() {
+        val rnd = java.security.SecureRandom()
+        fun token(bytes: Int): String {
+            val b = ByteArray(bytes); rnd.nextBytes(b)
+            return android.util.Base64.encodeToString(
+                b, android.util.Base64.URL_SAFE or
+                    android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+            )
+        }
+        socksUser = "nex" + token(9)
+        socksPass = token(18)
+    }
+
     fun nativeLib(ctx: Context, name: String): File =
         File(ctx.applicationInfo.nativeLibraryDir, name)
 
     /** Starts the core engine (legacy/modern/ssh) with a local SOCKS inbound. */
     fun startEngine(ctx: Context, config: TunnelConfig, socksPort: Int, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): Boolean {
         stopAll()
+        newSessionCredentials()
         val isSsh = config.protocol == Protocol.SSH || config.protocol == Protocol.SSH_DNSTT
         var effective = config
         if (config.protocol == Protocol.SSH_DNSTT) {
             if (!startDnstt(ctx, config)) return false
             effective = config.copy(server = "127.0.0.1", port = 7300, injectMode = "direct")
         }
-        val json = if (isSsh) ConfigBuilder.sshJson(effective, socksPort)
-        else ConfigBuilder.xrayJson(config, socksPort, dns1, dns2)
+        val json = if (isSsh) ConfigBuilder.sshJson(
+            effective, socksPort, socksUser, socksPass,
+            knownHostsFile = java.io.File(ctx.filesDir, "ssh-known-hosts.txt").absolutePath,
+        )
+        else ConfigBuilder.xrayJson(config, socksPort, dns1, dns2, socksUser, socksPass)
         // Clean leftovers from older versions; the config itself is fed
         // to the engine over stdin and never written to disk.
         ctx.filesDir.listFiles { f ->
@@ -134,10 +164,11 @@ object EngineManager {
             var ready = false
             while (System.currentTimeMillis() < deadline) {
                 if (!p.alive()) break
-                try {
-                    java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 400) }
-                    ready = true; break
-                } catch (e: Exception) { Thread.sleep(300) }
+                // Require a real SOCKS5 auth handshake with this
+                // session's credentials: a plain TCP connect would also
+                // succeed against a port-squatting app.
+                if (socksAuthHandshake(socksPort)) { ready = true; break }
+                Thread.sleep(300)
             }
             if (!ready) {
                 TunnelState.log("ERROR", "Engine did not open SOCKS port $socksPort (check config/server, see logs above)")
@@ -176,6 +207,8 @@ object EngineManager {
                   port: $socksPort
                   address: 127.0.0.1
                   udp: 'udp'
+                  username: '$socksUser'
+                  password: '$socksPass'
                 misc:
                   tcp-buffer-size: 65536
                   udp-recv-buffer-size: 1048576
@@ -246,6 +279,32 @@ object EngineManager {
 
     fun isTunAlive(): Boolean = runCatching { tproxy.TProxyIsRunning() }.getOrDefault(false)
 
+    /** SOCKS5 greeting + username/password auth with session credentials. */
+    private fun socksAuthHandshake(socksPort: Int, existing: java.net.Socket? = null): Boolean {
+        fun handshake(tcp: java.net.Socket): Boolean {
+            tcp.soTimeout = 2000
+            val out = tcp.getOutputStream(); val inp = tcp.getInputStream()
+            out.write(byteArrayOf(0x05, 0x01, 0x02)); out.flush()
+            val greet = ByteArray(2)
+            if (inp.read(greet) != 2 || greet[0] != 0x05.toByte() ||
+                greet[1] != 0x02.toByte()) return false
+            val user = socksUser.toByteArray(Charsets.UTF_8)
+            val pass = socksPass.toByteArray(Charsets.UTF_8)
+            out.write(byteArrayOf(0x01, user.size.toByte()) + user +
+                byteArrayOf(pass.size.toByte()) + pass)
+            out.flush()
+            val auth = ByteArray(2)
+            return inp.read(auth) == 2 && auth[1] == 0.toByte()
+        }
+        return try {
+            if (existing != null) handshake(existing)
+            else java.net.Socket().use { tcp ->
+                tcp.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 400)
+                handshake(tcp)
+            }
+        } catch (e: Exception) { false }
+    }
+
     /** Real UDP test: SOCKS5 UDP ASSOCIATE + DNS query to 1.1.1.1 through the tunnel. */
     fun checkUdp(socksPort: Int): Boolean {
         return try {
@@ -253,8 +312,7 @@ object EngineManager {
                 tcp.soTimeout = 6000
                 tcp.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 4000)
                 val out = tcp.getOutputStream(); val inp = tcp.getInputStream()
-                out.write(byteArrayOf(0x05, 0x01, 0x00)); out.flush()
-                val greet = ByteArray(2); if (inp.read(greet) != 2 || greet[1] != 0.toByte()) return false
+                if (!socksAuthHandshake(socksPort, tcp)) return false
                 // UDP ASSOCIATE
                 out.write(byteArrayOf(0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0)); out.flush()
                 val head = ByteArray(4); if (inp.read(head) != 4 || head[1] != 0.toByte()) return false
@@ -293,8 +351,23 @@ object EngineManager {
         val dnstt = dnsttProcess; dnsttProcess = null
         val engine = engineProcess; engineProcess = null
         runCatching { tproxy.TProxyStopService() }
-        dnstt?.let { runCatching { it.destroy() } }
-        engine?.let { runCatching { it.destroy() } }
+        // Wait for exit (bounded) so an orphan cannot keep holding the
+        // SOCKS port and serve the old config into the next session.
+        listOfNotNull(dnstt, engine).forEach { proc ->
+            runCatching {
+                proc.destroy()
+                val deadline = System.currentTimeMillis() + 2000
+                while (proc.alive() && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(50)
+                }
+                if (proc.alive()) {
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        runCatching { proc.destroyForcibly() }
+                    }
+                }
+            }
+        }
+        socksUser = ""; socksPass = ""
     }
 }
 

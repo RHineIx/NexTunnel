@@ -28,6 +28,22 @@ class NexVpnService : VpnService() {
     // 5-attempt cap would never trigger (endless VPN icon flapping if the
     // engine keeps crashing seconds after each restart).
     @Volatile private var reconnectAttempts = 0
+    @Volatile private var activeExpiresAt = 0L
+
+    /**
+     * Wall clock guarded against rollback: the largest time ever seen
+     * is persisted, so turning the device clock back cannot extend an
+     * expired config. Small tolerance for legitimate clock corrections.
+     */
+    private fun effectiveNow(): Long {
+        val stored = Settings.getLong(this, "maxSeenTime", 0L)
+        val now = maxOf(System.currentTimeMillis(), stored - 5 * 60_000L)
+        if (now > stored) Settings.putLong(this, "maxSeenTime", now)
+        return now
+    }
+
+    private fun isExpired(expiresAt: Long): Boolean =
+        expiresAt > 0 && effectiveNow() > expiresAt
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -73,12 +89,13 @@ class NexVpnService : VpnService() {
             stopSelf()
             return
         }
-        if (config.expired) {
+        if (isExpired(config.expiresAt)) {
             TunnelState.log("ERROR", "Config expired: ${config.name}")
             TunnelState.connecting.value = false
             stopSelf()
             return
         }
+        activeExpiresAt = config.expiresAt
         val socksPort = Settings.getInt(this, "localPort", 10808)
         val dns1 = Settings.getString(this, "dns1", "1.1.1.1")
         val dns2 = Settings.getString(this, "dns2", "9.9.9.9")
@@ -168,6 +185,15 @@ class NexVpnService : VpnService() {
             while (!userStopped && generation == monitorGeneration) {
                 Thread.sleep(3000)
                 if (userStopped || generation != monitorGeneration) break
+                // Enforce expiry during the session, not only at start:
+                // a session begun before expiry must not run forever.
+                if (isExpired(activeExpiresAt)) {
+                    TunnelState.log("ERROR", "Config expired during session — disconnecting")
+                    userStopped = true
+                    stopTunnel()
+                    stopSelf()
+                    break
+                }
                 if (reconnecting) continue
                 if (EngineManager.isEngineAlive() && EngineManager.isTunAlive()) {
                     // A full minute of stability earns a fresh retry budget.
@@ -238,7 +264,8 @@ class NexVpnService : VpnService() {
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
         val config = configs.firstOrNull { it.id == selectedId }
             ?: return false
-        if (config.expired) return false
+        if (isExpired(config.expiresAt)) return false
+        activeExpiresAt = config.expiresAt
         val socksPort = Settings.getInt(this, "localPort", 10808)
         if (!EngineManager.startEngine(
                 this, config, socksPort,

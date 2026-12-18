@@ -8,25 +8,37 @@ import org.json.JSONObject
 
 object ConfigBuilder {
 
-    /** Full Xray JSON with local SOCKS (+HTTP) inbound. */
-    fun xrayJson(c: TunnelConfig, socksPort: Int, dns1: String = "1.1.1.1", dns2: String = "9.9.9.9"): String {
+    /**
+     * Full Xray JSON with a local SOCKS inbound. The inbound requires
+     * per-session credentials so other apps on the device cannot use
+     * the tunnel (or bypass per-app proxy) through the loopback port.
+     */
+    fun xrayJson(
+        c: TunnelConfig, socksPort: Int,
+        dns1: String = "1.1.1.1", dns2: String = "9.9.9.9",
+        socksUser: String = "", socksPass: String = "",
+    ): String {
         val listen = "127.0.0.1"
         val root = JSONObject()
         root.put("log", JSONObject().put("loglevel", "warning").put("access", "none"))
-        root.put(
-            "inbounds", JSONArray()
-                .put(
-                    JSONObject()
-                        .put("tag", "socks-in").put("listen", listen).put("port", socksPort)
-                        .put("protocol", "socks")
-                        .put("settings", JSONObject().put("auth", "noauth").put("udp", true))
-                        .put("sniffing", JSONObject().put("enabled", false)),
-                )
-                .put(
-                    JSONObject()
-                        .put("tag", "http-in").put("listen", listen).put("port", socksPort + 1)
-                        .put("protocol", "http").put("settings", JSONObject()),
+        val socksSettings = JSONObject().put("udp", true)
+        if (socksUser.isNotEmpty()) {
+            socksSettings.put("auth", "password").put(
+                "accounts", JSONArray().put(
+                    JSONObject().put("user", socksUser).put("pass", socksPass),
                 ),
+            )
+        } else {
+            socksSettings.put("auth", "noauth")
+        }
+        root.put(
+            "inbounds", JSONArray().put(
+                JSONObject()
+                    .put("tag", "socks-in").put("listen", listen).put("port", socksPort)
+                    .put("protocol", "socks")
+                    .put("settings", socksSettings)
+                    .put("sniffing", JSONObject().put("enabled", false)),
+            ),
         )
         root.put(
             "outbounds", JSONArray().put(outbound(c))
@@ -42,11 +54,16 @@ object ConfigBuilder {
                 "rules", JSONArray()
                     .put(
                         JSONObject().put("type", "field")
-                            .put("inboundTag", JSONArray().put("socks-in").put("http-in"))
+                            .put("inboundTag", JSONArray().put("socks-in"))
                             .put("port", 53).put("network", "udp,tcp")
                             .put("outboundTag", "dns-out"),
                     )
-
+                    .put(
+                        JSONObject().put("type", "field")
+                            .put("inboundTag", JSONArray().put("socks-in"))
+                            .put("port", 443).put("network", "udp")
+                            .put("outboundTag", "block"),
+                    ),
             ),
         )
         root.put(
@@ -62,9 +79,13 @@ object ConfigBuilder {
         root.put(
             "dns", JSONObject()
                 .put("servers", JSONArray().apply {
-                        if (dns1.isNotBlank()) put(dns1)
-                        if (dns2.isNotBlank()) put(dns2)
-                        if (length() == 0) put("1.1.1.1")
+                        // Pin resolver egress to the proxy outbound so DNS
+                        // never leaves through the direct connection.
+                        fun server(addr: String) = JSONObject()
+                            .put("address", addr).put("outboundTag", "proxy")
+                        if (dns1.isNotBlank()) put(server(dns1))
+                        if (dns2.isNotBlank()) put(server(dns2))
+                        if (length() == 0) put(server("1.1.1.1"))
                     })
                 .put("queryStrategy", "UseIPv4"),
         )
@@ -185,7 +206,11 @@ object ConfigBuilder {
     }
 
     /** JSON for the SSH engine binary. */
-    fun sshJson(c: TunnelConfig, socksPort: Int): String {
+    fun sshJson(
+        c: TunnelConfig, socksPort: Int,
+        socksUser: String = "", socksPass: String = "",
+        knownHostsFile: String = "",
+    ): String {
         val listen = "127.0.0.1"
         return JSONObject()
             .put("server", c.server).put("port", c.port)
@@ -195,7 +220,10 @@ object ConfigBuilder {
             .put("sni", c.sni.ifBlank { c.host })
             .put("proxyHost", c.proxyHost).put("proxyPort", c.proxyPort)
             .put("listen", "$listen:$socksPort")
-            .put("bufferSize", c.bufferSize).put("injectPort", c.injectPort)
+            .put("socksUser", socksUser).put("socksPass", socksPass)
+            .put("knownHostsFile", knownHostsFile)
+            .put("bufferSize", c.bufferSize.coerceIn(4096, 262144))
+            .put("injectPort", c.injectPort)
             .toString(2)
     }
 }

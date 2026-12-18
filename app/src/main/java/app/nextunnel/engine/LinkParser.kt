@@ -6,7 +6,6 @@ import app.nextunnel.model.Protocol
 import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
 import org.json.JSONObject
-import java.net.URLDecoder
 
 object LinkParser {
 
@@ -28,25 +27,52 @@ object LinkParser {
 
     private fun q(uri: Uri, key: String) = uri.getQueryParameter(key) ?: ""
 
-    private fun parseVlessTrojan(s: String, proto: Protocol): TunnelConfig {
+    private val uuidRegex = Regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+
+    private fun validHostPort(host: String?, port: Int): Boolean =
+        !host.isNullOrBlank() && port in 1..65535
+
+    /** Base64 that may be URL-safe and/or missing padding. */
+    private fun decodeBase64(data: String): String {
+        val padded = data.trim().let {
+            it + "=".repeat((4 - it.length % 4) % 4)
+        }
+        return try {
+            String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (e: Exception) {
+            String(Base64.decode(padded, Base64.URL_SAFE), Charsets.UTF_8)
+        }
+    }
+
+    private fun parseVlessTrojan(s: String, proto: Protocol): TunnelConfig? {
         val uri = Uri.parse(s)
+        // Never silently downgrade an unrecognized security value to none.
         val security = when (q(uri, "security").lowercase()) {
+            "", "none" -> Security.NONE
             "tls" -> Security.TLS
             "reality" -> Security.REALITY
-            else -> Security.NONE
+            else -> return null
         }
-        val name = uri.fragment?.let { URLDecoder.decode(it, "UTF-8") }
-            ?: "${proto.label} ${uri.host}"
+        val port = if (uri.port > 0) uri.port else 443
+        if (!validHostPort(uri.host, port)) return null
+        // Uri.userInfo/fragment/query values are already percent-decoded;
+        // decoding again would corrupt '+' and '%25' in credentials/names.
+        val userInfo = uri.userInfo ?: ""
+        if (proto == Protocol.VLESS && !uuidRegex.matches(userInfo)) return null
+        if (proto == Protocol.TROJAN && userInfo.isBlank()) return null
+        val name = uri.fragment?.ifBlank { null } ?: "${proto.label} ${uri.host}"
         return TunnelConfig(
             id = System.currentTimeMillis(),
             name = name,
             server = uri.host ?: "",
-            port = if (uri.port > 0) uri.port else 443,
+            port = port,
             protocol = proto,
             security = security,
             detail = "${q(uri, "type").ifBlank { "tcp" }} · ${security.label}",
-            uuid = if (proto == Protocol.VLESS) (uri.userInfo ?: "") else "",
-            password = if (proto == Protocol.TROJAN) URLDecoder.decode(uri.userInfo ?: "", "UTF-8") else "",
+            uuid = if (proto == Protocol.VLESS) userInfo else "",
+            password = if (proto == Protocol.TROJAN) userInfo else "",
             network = q(uri, "type").ifBlank { "tcp" },
             sni = q(uri, "sni"),
             host = q(uri, "host"),
@@ -64,18 +90,26 @@ object LinkParser {
         )
     }
 
-    private fun parseVmess(s: String): TunnelConfig {
+    private fun parseVmess(s: String): TunnelConfig? {
         val b64 = s.removePrefix("vmess://").trim()
-        val json = String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
-        val o = JSONObject(json)
-        val tls = o.optString("tls")
+        val o = JSONObject(decodeBase64(b64))
+        val tls = o.optString("tls").lowercase()
+        val security = when (tls) {
+            "", "none" -> Security.NONE
+            "tls" -> Security.TLS
+            else -> return null
+        }
+        val portRaw = o.optString("port")
+        val port = if (portRaw.isBlank()) 443 else portRaw.toIntOrNull() ?: return null
+        if (!validHostPort(o.optString("add"), port)) return null
+        if (!uuidRegex.matches(o.optString("id"))) return null
         return TunnelConfig(
             id = System.currentTimeMillis(),
-            name = o.optString("ps", "VMess ${o.optString("add")}"),
+            name = o.optString("ps").ifBlank { "VMess ${o.optString("add")}" },
             server = o.optString("add"),
-            port = o.optString("port", "443").toIntOrNull() ?: 443,
+            port = port,
             protocol = Protocol.VMESS,
-            security = if (tls == "tls") Security.TLS else Security.NONE,
+            security = security,
             detail = "${o.optString("net", "tcp")} · ${if (tls == "tls") "tls" else "none"}",
             uuid = o.optString("id"),
             alterId = o.optString("aid", "0").toIntOrNull() ?: 0,
@@ -87,46 +121,104 @@ object LinkParser {
         )
     }
 
-    private fun parseShadowsocks(s: String): TunnelConfig {
+    private fun parseShadowsocks(s: String): TunnelConfig? {
         val uri = Uri.parse(s)
-        var method = ""
-        var password = ""
+        // Plugins (obfs etc.) are not supported by the engine config we
+        // build; reject instead of silently connecting without the plugin.
+        if (uri.getQueryParameter("plugin") != null) return null
+        val name = uri.fragment?.ifBlank { null }
         val userInfo = uri.userInfo ?: ""
+        if (userInfo.isEmpty()) {
+            // Legacy format: ss://base64(method:password@host:port)#name
+            val blob = s.removePrefix("ss://")
+                .substringBefore("#").substringBefore("?").trim()
+            if (blob.isEmpty() || blob.contains("@")) return null
+            val decoded = decodeBase64(blob)
+            val at = decoded.lastIndexOf('@')
+            if (at <= 0) return null
+            val creds = decoded.substring(0, at)
+            val hostPort = decoded.substring(at + 1)
+            val method = creds.substringBefore(":")
+            val password = creds.substringAfter(":", "")
+            val (host, port) = splitHostPort(hostPort) ?: return null
+            if (method.isBlank() || password.isBlank()) return null
+            if (!validHostPort(host, port)) return null
+            return TunnelConfig(
+                id = System.currentTimeMillis(),
+                name = name ?: "Shadowsocks $host",
+                server = host,
+                port = port,
+                protocol = Protocol.SHADOWSOCKS,
+                security = Security.NONE,
+                detail = method,
+                password = password,
+                method = method,
+            )
+        }
+        // SIP002: userinfo is base64(method:password), or plain
+        // method:password (already percent-decoded by Uri).
         val decoded = try {
-            String(Base64.decode(userInfo, Base64.URL_SAFE or Base64.NO_PADDING), Charsets.UTF_8)
+            decodeBase64(userInfo)
         } catch (e: Exception) {
-            URLDecoder.decode(userInfo, "UTF-8")
+            userInfo
         }
-        if (decoded.contains(":")) {
-            method = decoded.substringBefore(":")
-            password = decoded.substringAfter(":")
-        }
+        val creds = if (decoded.contains(":")) decoded else userInfo
+        val method = creds.substringBefore(":")
+        val password = creds.substringAfter(":", "")
+        val port = if (uri.port > 0) uri.port else 8388
+        if (method.isBlank() || password.isBlank()) return null
+        if (!validHostPort(uri.host, port)) return null
         return TunnelConfig(
             id = System.currentTimeMillis(),
-            name = uri.fragment?.let { URLDecoder.decode(it, "UTF-8") } ?: "Shadowsocks ${uri.host}",
+            name = name ?: "Shadowsocks ${uri.host}",
             server = uri.host ?: "",
-            port = if (uri.port > 0) uri.port else 8388,
+            port = port,
             protocol = Protocol.SHADOWSOCKS,
             security = Security.NONE,
             detail = method,
             password = password,
-            method = method.ifBlank { "aes-256-gcm" },
+            method = method,
         )
     }
 
-    private fun parseSsh(s: String): TunnelConfig {
+    /** "host:port" or "[ipv6]:port" -> pair, null if malformed. */
+    private fun splitHostPort(hostPort: String): Pair<String, Int>? {
+        val host: String
+        val portStr: String
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close < 0 || hostPort.getOrNull(close + 1) != ':') return null
+            host = hostPort.substring(1, close)
+            portStr = hostPort.substring(close + 2)
+        } else {
+            val colon = hostPort.lastIndexOf(':')
+            if (colon <= 0) return null
+            host = hostPort.substring(0, colon)
+            portStr = hostPort.substring(colon + 1)
+        }
+        val port = portStr.toIntOrNull() ?: return null
+        return host to port
+    }
+
+    private fun parseSsh(s: String): TunnelConfig? {
         val uri = Uri.parse(s)
+        // userInfo/fragment are already percent-decoded by Uri.
         val userInfo = uri.userInfo ?: ""
+        val username = userInfo.substringBefore(":")
+        val port = if (uri.port > 0) uri.port else 22
+        if (username.isBlank()) return null
+        if (!validHostPort(uri.host, port)) return null
         return TunnelConfig(
             id = System.currentTimeMillis(),
-            name = uri.fragment?.let { URLDecoder.decode(it, "UTF-8") } ?: "SSH ${uri.host}",
+            name = uri.fragment?.ifBlank { null } ?: "SSH ${uri.host}",
             server = uri.host ?: "",
-            port = if (uri.port > 0) uri.port else 22,
+            port = port,
             protocol = Protocol.SSH,
             security = Security.NONE,
             detail = "SSH",
-            username = URLDecoder.decode(userInfo.substringBefore(":"), "UTF-8"),
-            password = URLDecoder.decode(userInfo.substringAfter(":", ""), "UTF-8"),
+            username = username,
+            // Password may be empty for key-based configs edited later.
+            password = userInfo.substringAfter(":", ""),
         )
     }
 

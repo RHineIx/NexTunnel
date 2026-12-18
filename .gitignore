@@ -16,3 +16,11 @@
 /engine/nexfile/generated/
 *.nexkey
 nexfile-master-key.txt
+
+# Signing material and local secrets: never commit (public repo)
+*.keystore
+*.jks
+*.p12
+.env
+*.nex
+dist/

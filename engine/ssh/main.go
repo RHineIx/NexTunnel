@@ -5,6 +5,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -34,11 +36,28 @@ type Config struct {
 	Listen     string `json:"listen"` // SOCKS5 listen address
 	BufferSize int    `json:"bufferSize"`
 	InjectPort int    `json:"injectPort"` // dial this port instead of Port when injecting
+	// Session credentials for the local SOCKS5 inbound. Empty user =
+	// no-auth (backward compatibility with older app versions).
+	SocksUser string `json:"socksUser"`
+	SocksPass string `json:"socksPass"`
+	// Optional pinned host key fingerprint ("SHA256:..." as printed by
+	// ssh-keygen -lf). When set, the server key must match exactly.
+	HostKeyFingerprint string `json:"hostKeyFingerprint"`
+	// Path (app filesDir) for TOFU known-hosts storage. Used when no
+	// fingerprint is pinned.
+	KnownHostsFile string `json:"knownHostsFile"`
 }
+
+const (
+	maxBufferSize  = 256 * 1024
+	maxConnections = 256
+)
 
 var cfg Config
 var client *ssh.Client
 var clientMu sync.Mutex
+var knownHostsMu sync.Mutex
+var connSem = make(chan struct{}, maxConnections)
 
 func main() {
 	if len(os.Args) < 2 {
@@ -61,6 +80,9 @@ func main() {
 	if cfg.Listen == "" {
 		cfg.Listen = "127.0.0.1:10808"
 	}
+	if cfg.BufferSize > maxBufferSize {
+		cfg.BufferSize = maxBufferSize
+	}
 	if _, err := sshClient(); err != nil {
 		fail(fmt.Errorf("ssh connect: %w", err))
 	}
@@ -74,7 +96,16 @@ func main() {
 		if err != nil {
 			continue
 		}
-		go handleSocks(conn)
+		select {
+		case connSem <- struct{}{}:
+			go func() {
+				defer func() { <-connSem }()
+				handleSocks(conn)
+			}()
+		default:
+			// At capacity: refuse rather than queue unboundedly.
+			conn.Close()
+		}
 	}
 }
 
@@ -196,15 +227,120 @@ func readHTTPResponse(conn net.Conn) (net.Conn, error) {
 	return conn, nil
 }
 
+// normalizeFingerprint accepts a pinned fingerprint with or without the
+// "SHA256:" prefix and returns the canonical ssh.FingerprintSHA256 form.
+func normalizeFingerprint(fp string) string {
+	fp = strings.TrimSpace(fp)
+	if fp == "" {
+		return ""
+	}
+	if !strings.HasPrefix(fp, "SHA256:") {
+		fp = "SHA256:" + fp
+	}
+	return strings.TrimRight(fp, "=")
+}
+
+// hostKeyCallback verifies the server host key: exact match against a
+// pinned fingerprint if configured, otherwise trust-on-first-use against
+// the known-hosts file. Only when neither is configured does it accept
+// any key (legacy behavior), with a loud warning.
+func hostKeyCallback() ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		got := strings.TrimRight(ssh.FingerprintSHA256(key), "=")
+		if pinned := normalizeFingerprint(cfg.HostKeyFingerprint); pinned != "" {
+			if subtle.ConstantTimeCompare([]byte(pinned), []byte(got)) != 1 {
+				return fmt.Errorf("host key fingerprint mismatch for %s: got %s, pinned %s", hostname, got, pinned)
+			}
+			return nil
+		}
+		if cfg.KnownHostsFile == "" {
+			fmt.Fprintln(os.Stderr, "WARNING: no host key verification configured; accepting any SSH host key for", hostname)
+			return nil
+		}
+		knownHostsMu.Lock()
+		defer knownHostsMu.Unlock()
+		if data, err := os.ReadFile(cfg.KnownHostsFile); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[0] == hostname {
+					if normalizeFingerprint(fields[1]) == got {
+						return nil
+					}
+					return fmt.Errorf("host key changed for %s: stored %s, got %s (possible MITM; delete the entry from %s if the server key legitimately changed)",
+						hostname, normalizeFingerprint(fields[1]), got, cfg.KnownHostsFile)
+				}
+			}
+		}
+		// First use: record and accept.
+		if dir := parentDir(cfg.KnownHostsFile); dir != "" {
+			os.MkdirAll(dir, 0o700)
+		}
+		f, err := os.OpenFile(cfg.KnownHostsFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("cannot store host key: %w", err)
+		}
+		defer f.Close()
+		if _, err := fmt.Fprintf(f, "%s %s\n", hostname, got); err != nil {
+			return fmt.Errorf("cannot store host key: %w", err)
+		}
+		fmt.Println("SSH host key trusted on first use for", hostname, got)
+		return nil
+	}
+}
+
+func parentDir(path string) string {
+	if i := strings.LastIndex(path, "/"); i > 0 {
+		return path[:i]
+	}
+	return ""
+}
+
+// probeClient sends a keepalive with a deadline. SendRequest itself has
+// no timeout, so it runs in a goroutine; on timeout the caller closes the
+// client, which unblocks it.
+func probeClient(c *ssh.Client) bool {
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := c.SendRequest("keepalive@nextunnel", true, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err == nil
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
 func sshClient() (*ssh.Client, error) {
+	// Probe the existing client WITHOUT holding clientMu, so a hung
+	// connection cannot block every new SOCKS request behind the mutex.
+	clientMu.Lock()
+	existing := client
+	clientMu.Unlock()
+	if existing != nil {
+		if probeClient(existing) {
+			clientMu.Lock()
+			current := client
+			clientMu.Unlock()
+			if current != nil {
+				return current, nil
+			}
+			// Another goroutine cleared it meanwhile; fall through
+			// to create a fresh one under the lock below.
+		} else {
+			clientMu.Lock()
+			if client == existing {
+				client.Close()
+				client = nil
+			}
+			clientMu.Unlock()
+		}
+	}
 	clientMu.Lock()
 	defer clientMu.Unlock()
 	if client != nil {
-		if _, _, err := client.SendRequest("keepalive@nextunnel", true, nil); err == nil {
-			return client, nil
-		}
-		client.Close()
-		client = nil
+		return client, nil
 	}
 	auth := []ssh.AuthMethod{}
 	if cfg.Password != "" {
@@ -224,7 +360,7 @@ func sshClient() (*ssh.Client, error) {
 	conf := &ssh.ClientConfig{
 		User:            cfg.Username,
 		Auth:            auth,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCallback(),
 		Timeout:         20 * time.Second,
 	}
 	c, chans, reqs, err := ssh.NewClientConn(raw, net.JoinHostPort(cfg.Server, strconv.Itoa(cfg.Port)), conf)
@@ -236,17 +372,91 @@ func sshClient() (*ssh.Client, error) {
 	return client, nil
 }
 
-func handleSocks(conn net.Conn) {
-	defer conn.Close()
+// socksAuth runs the SOCKS5 greeting and, when session credentials are
+// configured, username/password authentication (RFC 1929). Returns false
+// if the connection must be dropped.
+func socksAuth(conn net.Conn) bool {
 	buf := make([]byte, 512)
 	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
-		return
+		return false
+	}
+	if buf[0] != 0x05 {
+		return false
 	}
 	nMethods := int(buf[1])
+	if nMethods == 0 || nMethods > len(buf) {
+		return false
+	}
 	if _, err := io.ReadFull(conn, buf[:nMethods]); err != nil {
+		return false
+	}
+	methods := buf[:nMethods]
+	if cfg.SocksUser == "" {
+		// Legacy no-auth mode.
+		for _, m := range methods {
+			if m == 0x00 {
+				conn.Write([]byte{0x05, 0x00})
+				return true
+			}
+		}
+		conn.Write([]byte{0x05, 0xFF})
+		return false
+	}
+	offered := false
+	for _, m := range methods {
+		if m == 0x02 {
+			offered = true
+		}
+	}
+	if !offered {
+		conn.Write([]byte{0x05, 0xFF})
+		return false
+	}
+	conn.Write([]byte{0x05, 0x02})
+	// RFC 1929: VER(1) ULEN(1) UNAME PLEN(1) PASSWD
+	if _, err := io.ReadFull(conn, buf[:2]); err != nil {
+		return false
+	}
+	if buf[0] != 0x01 {
+		return false
+	}
+	ulen := int(buf[1])
+	if _, err := io.ReadFull(conn, buf[:ulen]); err != nil {
+		return false
+	}
+	user := string(buf[:ulen])
+	if _, err := io.ReadFull(conn, buf[:1]); err != nil {
+		return false
+	}
+	plen := int(buf[0])
+	if _, err := io.ReadFull(conn, buf[:plen]); err != nil {
+		return false
+	}
+	pass := string(buf[:plen])
+	// Compare hashes so length differences do not short-circuit.
+	gotUser := sha256.Sum256([]byte(user))
+	wantUser := sha256.Sum256([]byte(cfg.SocksUser))
+	gotPass := sha256.Sum256([]byte(pass))
+	wantPass := sha256.Sum256([]byte(cfg.SocksPass))
+	ok := subtle.ConstantTimeCompare(gotUser[:], wantUser[:]) &
+		subtle.ConstantTimeCompare(gotPass[:], wantPass[:])
+	if ok != 1 {
+		conn.Write([]byte{0x01, 0x01})
+		return false
+	}
+	conn.Write([]byte{0x01, 0x00})
+	return true
+}
+
+func handleSocks(conn net.Conn) {
+	defer conn.Close()
+	// Deadline for greeting/auth/request so idle or slow-loris local
+	// connections cannot hold a slot forever; cleared before relaying.
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if !socksAuth(conn) {
 		return
 	}
-	conn.Write([]byte{0x05, 0x00})
+	buf := make([]byte, 512)
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
 		return
 	}
@@ -294,9 +504,13 @@ func handleSocks(conn net.Conn) {
 	}
 	defer remote.Close()
 	conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+	conn.SetDeadline(time.Time{})
 	bufSize := cfg.BufferSize
 	if bufSize <= 0 {
 		bufSize = 32768
+	}
+	if bufSize > maxBufferSize {
+		bufSize = maxBufferSize
 	}
 	done := make(chan struct{}, 2)
 	go func() { io.CopyBuffer(remote, conn, make([]byte, bufSize)); done <- struct{}{} }()

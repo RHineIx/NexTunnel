@@ -72,7 +72,15 @@ fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
     var flash by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { ok -> granted = ok; if (!ok) onClose() }
+    ) { ok ->
+        granted = ok
+        if (!ok) {
+            android.widget.Toast.makeText(
+                context, "Camera permission denied", android.widget.Toast.LENGTH_LONG,
+            ).show()
+            onClose()
+        }
+    }
     LaunchedEffect(Unit) { if (!granted) permissionLauncher.launch(Manifest.permission.CAMERA) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {

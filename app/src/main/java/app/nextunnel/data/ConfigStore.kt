@@ -9,6 +9,9 @@ import org.json.JSONObject
 import java.io.File
 
 object ConfigStore {
+    /** True after a load hit an unreadable store; UI warns once. */
+    val storeRecovered = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     private fun file(ctx: Context) = File(ctx.filesDir, "configs.enc")
     private fun legacyFile(ctx: Context) = File(ctx.filesDir, "configs.json")
 
@@ -68,9 +71,15 @@ object ConfigStore {
                 // Never let a later save overwrite an unreadable store:
                 // keep the blob aside (still encrypted) for recovery, then
                 // fall back to any plaintext legacy file below.
-                val broken = File(ctx.filesDir, "configs.enc.broken")
-                if (!broken.exists()) runCatching { f.renameTo(broken) }
-                else runCatching { f.delete() }
+                storeRecovered.value = true
+                val broken = File(
+                    ctx.filesDir, "configs.enc.broken-" + System.currentTimeMillis(),
+                )
+                if (!runCatching { f.renameTo(broken) }.getOrDefault(false)) {
+                    // Never delete the only copy: remove the original
+                    // only after the timestamped copy is safely written.
+                    runCatching { f.copyTo(broken); f.delete() }
+                }
             }
         }
         if (!legacy.exists()) return emptyList()

@@ -37,8 +37,13 @@ build "$GO127" dnstt     libnexdnstt.so     "" \
 HEV_SRC="${HEV_SRC:-}"
 if [ -z "$HEV_SRC" ]; then
   HEV_SRC="$(mktemp -d)/hev-socks5-tunnel"
-  git clone --recursive --depth 1 \
-    https://github.com/heiher/hev-socks5-tunnel.git "$HEV_SRC"
+  # Pinned upstream commit (HEAD as of 2026-12-18) so every release
+  # builds the same reviewed source instead of whatever HEAD is today.
+  # Bump deliberately after reviewing upstream changes.
+  HEV_COMMIT="f07a24852ef48b90173d2621633e798db0365e75"
+  git clone https://github.com/heiher/hev-socks5-tunnel.git "$HEV_SRC"
+  git -C "$HEV_SRC" checkout --quiet "$HEV_COMMIT"
+  git -C "$HEV_SRC" submodule update --init --recursive
 fi
 HEV_BUILD="$(mktemp -d)"
 ln -s "$HEV_SRC" "$HEV_BUILD/jni"
@@ -52,15 +57,22 @@ cp "$HEV_BUILD/libs/arm64-v8a/libhev-socks5-tunnel.so" "$OUT/"
 # after compiling so key material never lingers in the tree. Without
 # the env var a development key is used (see gen-nexfile-key.py).
 echo "==> libnexfile.so  (nexfile, NDK)"
+# Delete generated key-share sources even if generation/compile fails,
+# so key material never lingers in the tree.
+cleanup_nexfile_generated() {
+  if [ -z "${NEXFILE_KEEP_GENERATED:-}" ]; then
+    rm -rf engine/nexfile/generated
+  fi
+}
+trap cleanup_nexfile_generated EXIT
 python3 tools/gen-nexfile-key.py
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
   -shared -fPIC -O3 -fvisibility=hidden -s -Wl,-z,max-page-size=16384 \
   -o "$OUT/libnexfile.so" \
   engine/nexfile/nexfile.c engine/nexfile/generated/part0.c \
   engine/nexfile/generated/part1.c engine/nexfile/generated/part2.c
-if [ -z "${NEXFILE_KEEP_GENERATED:-}" ]; then
-  rm -rf engine/nexfile/generated
-fi
+cleanup_nexfile_generated
+trap - EXIT
 
 ls -lh "$OUT"
 echo "Engines built. Now: ./gradlew assembleDebug"

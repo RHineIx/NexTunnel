@@ -100,11 +100,25 @@ jobs:
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/rhine.keystore"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/rhine.keystore" >> "$GITHUB_ENV"
+          set -euo pipefail
+          # Fail explicitly instead of silently publishing a debug-signed
+          # release (which would not install over the official build and
+          # whose .nex key shares are bound to the release certificate).
+          MISSING=""
+          [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && MISSING="$MISSING KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing signing secret(s):$MISSING"
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/rhine.keystore"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/rhine.keystore" >> "$GITHUB_ENV"
 
       - name: Build the release APK
         shell: bash
@@ -147,6 +161,28 @@ jobs:
           if ! unzip -l "$APK" | grep -q 'lib/arm64-v8a/libhev-socks5-tunnel\.so'; then
             echo "::error::libhev-socks5-tunnel.so missing from lib/arm64-v8a"
             unzip -l "$APK" | grep 'lib/' || true
+            exit 1
+          fi
+          # The APK must be signed with the official release certificate:
+          # updates refuse a different signature, and the .nex key shares
+          # are bound to this exact fingerprint.
+          EXPECTED_CERT="0e5a42e86e264405e55937c4fca5ebb9fb77227ffb45516fb7691dadd8b90aa5"
+          ACTUAL_CERT="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify \
+            --print-certs "$APK" \
+            | grep -i 'certificate SHA-256 digest' | head -1 \
+            | awk '{print $NF}' | tr -d ':' | tr 'A-Z' 'a-z')"
+          echo "Signing certificate SHA-256: $ACTUAL_CERT"
+          if [ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]; then
+            echo "::error::Signing certificate mismatch: expected $EXPECTED_CERT"
+            exit 1
+          fi
+          # versionName/versionCode inside the APK must match the tag.
+          BADGING="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | head -1)"
+          APK_VERSION_NAME="$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          APK_VERSION_CODE="$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
+          echo "APK version: $APK_VERSION_NAME ($APK_VERSION_CODE), tag: $VERSION ($VERSION_CODE)"
+          if [ "$APK_VERSION_NAME" != "$VERSION" ] || [ "$APK_VERSION_CODE" != "$VERSION_CODE" ]; then
+            echo "::error::APK version does not match the tag"
             exit 1
           fi
           mkdir -p dist

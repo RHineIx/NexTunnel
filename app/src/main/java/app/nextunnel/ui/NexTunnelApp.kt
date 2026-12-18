@@ -135,6 +135,7 @@ import androidx.core.content.ContextCompat
 import app.nextunnel.R
 import app.nextunnel.data.ConfigStore
 import app.nextunnel.data.Settings
+import app.nextunnel.engine.EngineManager
 import app.nextunnel.engine.LinkParser
 import app.nextunnel.engine.LogLine
 import app.nextunnel.engine.TunnelState
@@ -154,6 +155,8 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -220,7 +223,63 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             }
         }
     }
-    fun persist() = ConfigStore.save(context, configs.toList())
+    val persistScope = rememberCoroutineScope()
+    var persistJob by remember { mutableStateOf<Job?>(null) }
+    // Encrypted save off the main thread, debounced, latest snapshot wins.
+    // pingMs is transient and never persisted.
+    fun persist() {
+        val snapshot = configs.map { it.copy(pingMs = 0) }
+        persistJob?.cancel()
+        persistJob = persistScope.launch {
+            delay(300)
+            withContext(Dispatchers.IO) {
+                runCatching { ConfigStore.save(context, snapshot) }
+                    .onFailure { TunnelState.log("ERROR", "Config save failed: ${it.message}") }
+            }
+        }
+    }
+
+    fun configKey(c: TunnelConfig) = listOf(
+        c.protocol.name, c.server.lowercase(), c.port.toString(), c.uuid,
+        c.password, c.network, c.path, c.host,
+    ).joinToString("|")
+
+    /** Adds imported configs, skipping content duplicates. Returns added count. */
+    fun importConfigs(imported: List<TunnelConfig>, selectIfEmpty: Boolean = false): Int {
+        val wasEmpty = configs.isEmpty()
+        val seen = configs.mapTo(mutableSetOf()) { configKey(it) }
+        var added = 0
+        var skipped = 0
+        imported.forEach { cfg ->
+            if (seen.add(configKey(cfg))) { configs.add(cfg); added++ } else skipped++
+        }
+        if (added > 0) persist()
+        if (skipped > 0) {
+            TunnelState.log("INFO", "Import: skipped $skipped duplicate config(s)")
+            android.widget.Toast.makeText(
+                context, "Skipped $skipped duplicate config(s)",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+        if (selectIfEmpty && wasEmpty) configs.firstOrNull()?.let {
+            selectedId = it.id
+            Settings.putLong(context, "selectedId", it.id)
+        }
+        return added
+    }
+
+    val storeRecovered by ConfigStore.storeRecovered.collectAsState()
+    var recoveryWarned by remember { mutableStateOf(false) }
+    LaunchedEffect(storeRecovered) {
+        if (storeRecovered && !recoveryWarned) {
+            recoveryWarned = true
+            android.widget.Toast.makeText(
+                context,
+                "Saved configs could not be read; a backup copy was kept",
+                android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
 
     // Import from an opened .nex file or nex:// link.
     androidx.compose.runtime.LaunchedEffect(importUri) {
@@ -258,8 +317,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             },
             confirmButton = {
                 TextButton(onClick = {
-                    configs.addAll(imported)
-                    persist()
+                    importConfigs(imported)
                     pendingImport = null
                     tab = Tab.Configs
                 }) { Text("Import", color = NexColors.AccentSoft) }
@@ -368,7 +426,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
     BackHandler(enabled = inputFocus.hasFocus || imeVisible || screen != Tab.Home.name) {
         if (!dismissInput()) {
             when {
-                editing -> editing = false
+                editing -> { clearEditorDraft(); editing = false }
                 perAppPickerOpen -> perAppPickerOpen = false
                 tab != Tab.Home -> tab = Tab.Home
             }
@@ -410,13 +468,14 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                     when {
                         screen == "edit" -> EditConfigScreen(
                             initial = editingConfig,
-                            onBack = { if (!dismissInput()) editing = false },
+                            onBack = { if (!dismissInput()) { clearEditorDraft(); editing = false } },
                             onSave = { config ->
                                 val idx = configs.indexOfFirst { it.id == config.id }
                                 val wasEmpty = configs.isEmpty()
                                 if (idx >= 0) configs[idx] = config else configs.add(config)
                                 persist()
                                 if (wasEmpty) select(config)
+                                clearEditorDraft()
                                 editing = false
                                 tab = Tab.Configs
                             },
@@ -431,17 +490,14 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                         )
                         screen == Tab.Configs.name -> ConfigsScreen(
                             configs = configs,
+                            connected = connected,
                             selectedId = selected?.id ?: 0L,
                             onSelect = { select(it); tab = Tab.Home },
                             onAdd = { editingConfig = null; editing = true },
                             onEdit = { editingConfig = it; editing = true },
-                            onImport = { imported ->
-                                val wasEmpty = configs.isEmpty()
-                                imported.forEach { cfg ->
-                                    if (configs.none { it.id == cfg.id }) configs.add(cfg)
-                                }
-                                persist()
-                                if (wasEmpty) imported.firstOrNull()?.let { select(it) }
+                            onImport = { imported -> importConfigs(imported, selectIfEmpty = true) },
+                            onDuplicate = { config ->
+                                configs.add(config); persist()
                             },
                             onDelete = { config ->
                                 configs.remove(config)
@@ -450,9 +506,11 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                                     configs.firstOrNull()?.let { select(it) }
                                 }
                             },
-                            onUpdate = { config ->
-                                val idx = configs.indexOfFirst { it.id == config.id }
-                                if (idx >= 0) { configs[idx] = config; persist() }
+                            onPing = { id, ms ->
+                                // Only pingMs on the latest copy; never persisted,
+                                // so a ping cannot overwrite newer edits.
+                                val idx = configs.indexOfFirst { it.id == id }
+                                if (idx >= 0) configs[idx] = configs[idx].copy(pingMs = ms)
                             },
                         )
                         screen == Tab.Logs.name -> LogsScreen(
@@ -487,12 +545,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                                 }
                             },
                             configs = configs,
-                            onImport = { imported ->
-                                imported.forEach { cfg ->
-                                    if (configs.none { it.id == cfg.id }) configs.add(cfg)
-                                }
-                                persist()
-                            },
+                            onImport = { imported -> importConfigs(imported) },
                         )
                     }
                     }
@@ -735,7 +788,7 @@ private fun HomeScreen(
                         fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     )
                 }
-                Text(
+                if (Settings.getBool(context, "pingEnabled", true)) Text(
                     if (selected.pingMs > 0) "${selected.pingMs} ms" else "",
                     fontSize = 13.sp, fontWeight = FontWeight.Bold, color = NexColors.Teal,
                 )
@@ -793,13 +846,15 @@ private fun MiniTag(text: String) {
 @Composable
 private fun ConfigsScreen(
     configs: List<TunnelConfig>,
+    connected: Boolean,
     selectedId: Long,
     onSelect: (TunnelConfig) -> Unit,
     onAdd: () -> Unit,
     onEdit: (TunnelConfig) -> Unit,
-    onImport: (List<TunnelConfig>) -> Unit,
+    onImport: (List<TunnelConfig>) -> Int,
+    onDuplicate: (TunnelConfig) -> Unit,
     onDelete: (TunnelConfig) -> Unit,
-    onUpdate: (TunnelConfig) -> Unit,
+    onPing: (Long, Int) -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -816,6 +871,8 @@ private fun ConfigsScreen(
         if (config.id in pinging) return
         pinging = pinging + config.id
         scope.launch {
+            // Direct TCP connect to the config server: the real
+            // device-to-server latency, as it always was.
             val ms = withContext(Dispatchers.IO) {
                 val start = System.currentTimeMillis()
                 try {
@@ -825,7 +882,7 @@ private fun ConfigsScreen(
                     (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
                 } catch (e: Exception) { -1 }
             }
-            onUpdate(config.copy(pingMs = if (ms > 0) ms else 0))
+            onPing(config.id, if (ms > 0) ms else 0)
             TunnelState.log(
                 if (ms > 0) "INFO" else "WARN",
                 "Ping ${config.name}: ${if (ms > 0) "$ms ms" else "unreachable"}",
@@ -835,37 +892,52 @@ private fun ConfigsScreen(
     }
 
     val fileLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val bytes = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { readBounded(it) } ?: ByteArray(0)
-                    }.getOrDefault(ByteArray(0))
-                }
-                val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
-                    app.nextunnel.engine.NexFile.importAll(bytes)
-                } else parseImportText(String(bytes, Charsets.UTF_8))
-                if (parsed.isNotEmpty()) {
-                    onImport(parsed)
-                    TunnelState.log("INFO", "Imported ${parsed.size} config(s) from file")
-                    android.widget.Toast.makeText(
-                        context, "Imported ${parsed.size} config(s)",
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                } else {
-                    val message = when {
-                        bytes.isEmpty() -> "Could not read the selected file"
-                        app.nextunnel.engine.NexFile.headerVersion(bytes) == 1 ->
-                            "Old .nex v1 file: convert it to v2 first"
-                        else -> "No valid config found in file"
+                var totalAdded = 0
+                var duplicates = 0
+                var failed = 0
+                var oldV1 = 0
+                for (uri in uris) {
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { readBounded(it) } ?: ByteArray(0)
+                        }.getOrDefault(ByteArray(0))
                     }
-                    TunnelState.log("ERROR", "File import: $message")
-                    android.widget.Toast.makeText(
-                        context, message, android.widget.Toast.LENGTH_LONG,
-                    ).show()
+                    val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
+                        app.nextunnel.engine.NexFile.importAll(bytes)
+                    } else parseImportText(String(bytes, Charsets.UTF_8))
+                    if (parsed.isNotEmpty()) {
+                        val added = onImport(parsed)
+                        totalAdded += added
+                        duplicates += parsed.size - added
+                    } else if (app.nextunnel.engine.NexFile.headerVersion(bytes) == 1) {
+                        oldV1++
+                    } else {
+                        failed++
+                    }
                 }
+                TunnelState.log(
+                    "INFO",
+                    "File import: $totalAdded added from ${uris.size} file(s)" +
+                        if (failed + oldV1 > 0) ", ${failed + oldV1} failed" else "",
+                )
+                val message = when {
+                    totalAdded > 0 && failed + oldV1 == 0 ->
+                        "Imported $totalAdded config(s)"
+                    totalAdded > 0 ->
+                        "Imported $totalAdded config(s), ${failed + oldV1} file(s) failed"
+                    duplicates > 0 && failed + oldV1 == 0 ->
+                        "All selected configs already exist"
+                    oldV1 > 0 && failed == 0 ->
+                        "Old .nex v1 file: convert it to v2 first"
+                    else -> "No valid config found in file"
+                }
+                android.widget.Toast.makeText(
+                    context, message, android.widget.Toast.LENGTH_LONG,
+                ).show()
             }
         }
     }
@@ -892,8 +964,19 @@ private fun ConfigsScreen(
                     }.getOrNull()
                 }
                 val parsed = text?.let { parseImportText(it) } ?: emptyList()
-                if (parsed.isNotEmpty()) onImport(parsed)
-                else TunnelState.log("ERROR", "QR import: no valid config in image")
+                if (parsed.isNotEmpty()) {
+                    val added = onImport(parsed)
+                    if (added > 0) android.widget.Toast.makeText(
+                        context, "Imported $added config(s)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    TunnelState.log("ERROR", "QR import: no valid config in image")
+                    android.widget.Toast.makeText(
+                        context, "No valid config found in QR image",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
@@ -984,8 +1067,19 @@ private fun ConfigsScreen(
             onResult = { text ->
                 scanOpen = false
                 val parsed = parseImportText(text)
-                if (parsed.isNotEmpty()) onImport(parsed)
-                else TunnelState.log("ERROR", "QR scan: no valid config in code")
+                if (parsed.isNotEmpty()) {
+                    val added = onImport(parsed)
+                    if (added > 0) android.widget.Toast.makeText(
+                        context, "Imported $added config(s)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    TunnelState.log("ERROR", "QR scan: no valid config in code")
+                    android.widget.Toast.makeText(
+                        context, "No valid config found in QR code",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
             },
             onClose = { scanOpen = false },
         )
@@ -1131,7 +1225,7 @@ private fun ConfigsScreen(
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(
+                        if (Settings.getBool(context, "pingEnabled", true)) Text(
                             when {
                                 config.id in pinging -> "…"
                                 config.pingMs > 0 -> "${config.pingMs} ms"
@@ -1144,14 +1238,16 @@ private fun ConfigsScreen(
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    ActionIcon(R.drawable.ic_tabler_gauge, "Ping") { ping(config) }
+                    if (Settings.getBool(context, "pingEnabled", true)) {
+                        ActionIcon(R.drawable.ic_tabler_gauge, "Ping") { ping(config) }
+                    }
                     if (!config.locked) {
                         ActionIcon(R.drawable.ic_tabler_pencil, "Edit") { onEdit(config) }
                         ActionIcon(R.drawable.ic_tabler_copy, "Duplicate") {
-                            onImport(listOf(config.copy(
+                            onDuplicate(config.copy(
                                 id = System.currentTimeMillis(),
                                 name = config.name + " copy",
-                            )))
+                            ))
                         }
                         ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
                             clipboard.setText(AnnotatedString(app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt)))
@@ -1557,12 +1653,26 @@ private fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var autoReconnect by remember { mutableStateOf(Settings.getBool(context, "autoReconnect", true)) }
     var checkUdp by remember { mutableStateOf(Settings.getBool(context, "checkUdp", true)) }
+    var pingEnabled by remember { mutableStateOf(Settings.getBool(context, "pingEnabled", true)) }
     var killSwitch by remember { mutableStateOf(Settings.getBool(context, "killSwitch", false)) }
     var perApp by remember { mutableStateOf(Settings.getBool(context, "perApp", false)) }
     var startOnBoot by remember { mutableStateOf(Settings.getBool(context, "startOnBoot", false)) }
     var localPort by remember { mutableStateOf(Settings.getInt(context, "localPort", 10808).toString()) }
     var dns1 by remember { mutableStateOf(Settings.getString(context, "dns1", "1.1.1.1")) }
     var dns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
+    fun validDns(v: String): Boolean {
+        val t = v.trim()
+        if (t.isEmpty()) return false
+        if (t.startsWith("https://")) {
+            return runCatching { java.net.URI(t).host != null }.getOrDefault(false)
+        }
+        val parts = t.split(".")
+        return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
+    }
+    val portError = if (localPort.toIntOrNull() in 1024..65535) ""
+        else "Port must be 1024–65535"
+    val dns1Error = if (validDns(dns1)) "" else "Enter an IPv4 address or https:// DoH URL"
+    val dns2Error = if (validDns(dns2)) "" else "Enter an IPv4 address or https:// DoH URL"
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
     val currentVersion = remember {
         runCatching {
@@ -1597,16 +1707,19 @@ private fun SettingsScreen(
         Spacer(Modifier.height(14.dp))
         SectionCard("Connection") {
             NexField("LOCAL SOCKS PORT", localPort, { value ->
-                localPort = value.filter(Char::isDigit)
+                localPort = value.filter(Char::isDigit).take(5)
                 localPort.toIntOrNull()?.let {
-                    if (it in 1024..65534) Settings.putInt(context, "localPort", it)
+                    if (it in 1024..65535) Settings.putInt(context, "localPort", it)
                 }
-            }, KeyboardType.Number)
+            }, KeyboardType.Number, error = portError)
             ToggleRow("Auto reconnect", autoReconnect, R.drawable.ic_tabler_refresh) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
             }
             ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch, R.drawable.ic_tabler_shield_lock) {
                 killSwitch = it; Settings.putBool(context, "killSwitch", it)
+            }
+            ToggleRow("Ping", pingEnabled, R.drawable.ic_tabler_gauge) {
+                pingEnabled = it; Settings.putBool(context, "pingEnabled", it)
             }
             ToggleRow("Check UDP after connect", checkUdp, R.drawable.ic_tabler_activity) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
@@ -1644,11 +1757,13 @@ private fun SettingsScreen(
         Spacer(Modifier.height(14.dp))
         SectionCard("DNS") {
             NexField("PRIMARY DNS", dns1, {
-                dns1 = it; Settings.putString(context, "dns1", it.trim())
-            })
+                dns1 = it
+                if (validDns(it)) Settings.putString(context, "dns1", it.trim())
+            }, error = dns1Error)
             NexField("SECONDARY DNS", dns2, {
-                dns2 = it; Settings.putString(context, "dns2", it.trim())
-            })
+                dns2 = it
+                if (validDns(it)) Settings.putString(context, "dns2", it.trim())
+            }, error = dns2Error)
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Per-app proxy") {
@@ -1768,10 +1883,7 @@ private fun SettingsScreen(
                         ) {
                             if (downloadProgress >= 0) {
                                 if (downloadId >= 0) {
-                                    val dm = context.getSystemService(
-                                        android.app.DownloadManager::class.java,
-                                    )
-                                    dm.remove(downloadId)
+                                    UpdateManager.cancelDownload(downloadId)
                                     Settings.putLong(context, "updateDownloadId", -1L)
                                 }
                                 downloadId = -1L
@@ -1804,14 +1916,16 @@ private fun SettingsScreen(
                                                         downloadProgress = -1
                                                         if (!UpdateManager.installDownloaded(context, id)) {
                                                             updateStatus =
-                                                                "Downloaded — open it from Downloads to install"
+                                                                UpdateManager.downloadError(id)
+                                                                    ?: "Install failed — try downloading again"
                                                         }
                                                         break
                                                     }
                                                     pct == -1 -> {
                                                         downloadProgress = -1
                                                         updateStatus =
-                                                            "Download failed — check your connection and retry"
+                                                            UpdateManager.downloadError(id)
+                                                                ?: "Download failed — check your connection and retry"
                                                         break
                                                     }
                                                     pct >= 0 -> downloadProgress = pct
@@ -2315,6 +2429,7 @@ fun NexField(
     keyboardType: KeyboardType = KeyboardType.Text,
     password: Boolean = false,
     singleLine: Boolean = true,
+    error: String = "",
 ) {
     var showPassword by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
@@ -2349,6 +2464,10 @@ fun NexField(
                     )
                 }
             }
+        } else null,
+        isError = error.isNotBlank(),
+        supportingText = if (error.isNotBlank()) {
+            { Text(error, color = Color(0xFFF87171), fontSize = 12.sp) }
         } else null,
         colors = nexTextFieldColors(),
         shape = RoundedCornerShape(14.dp),
