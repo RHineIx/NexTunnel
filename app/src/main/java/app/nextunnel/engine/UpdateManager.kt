@@ -7,13 +7,16 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.Closeable
 import java.io.File
-import java.net.Authenticator
-import java.net.HttpURLConnection
+import java.io.IOException
+import java.io.InputStream
 import java.net.InetSocketAddress
-import java.net.PasswordAuthentication
-import java.net.Proxy
+import java.net.Socket
 import java.net.URL
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -45,7 +48,7 @@ object UpdateManager {
     private const val RELEASE_CERT_SHA256 =
         "0e5a42e86e264405e55937c4fca5ebb9fb77227ffb45516fb7691dadd8b90aa5"
 
-    private val ALLOWED_HOSTS = setOf("github.com", "objects.githubusercontent.com")
+    private val ALLOWED_HOSTS = setOf("api.github.com", "github.com", "objects.githubusercontent.com")
 
     @Volatile
     var socksCredentialsProvider: SocksCredentialsProvider? =
@@ -67,52 +70,326 @@ object UpdateManager {
     private val downloads = ConcurrentHashMap<Long, DownloadState>()
     private val nextId = AtomicLong(System.currentTimeMillis())
 
-    // ---- proxy ----------------------------------------------------------
+    // ---- transport ------------------------------------------------------
+    // Manual HTTPS client. Android's HttpURLConnection cannot do SOCKS5
+    // username/password auth, and the local SOCKS inbound requires the
+    // per-session credentials, so the handshake is done by hand here.
+    // When the tunnel is up, requests go through 127.0.0.1:localPort with
+    // those credentials (the app itself is excluded from the VPN, so a
+    // direct request would leave on the carrier network, which blocks
+    // GitHub for this user; never fall back to direct while connected).
+    // When disconnected, a direct TLS socket is used.
 
-    /**
-     * When the tunnel is up, route through its local SOCKS proxy: the app
-     * itself is excluded from the VPN, so a direct request would leave on
-     * the carrier network (which blocks GitHub for this user). Never fall
-     * back to direct while connected.
-     */
-    private fun proxyFor(context: Context): Proxy {
-        if (!TunnelState.connected.value) return Proxy.NO_PROXY
-        val port = app.nextunnel.data.Settings.getInt(context, "localPort", 10808)
-        installSocksAuthenticator(port)
-        return Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+    private class HttpResponse(
+        val status: Int,
+        val headers: Map<String, String>,
+        val body: InputStream,
+        private val socket: Socket,
+    ) : Closeable {
+        val contentLength: Long =
+            headers["content-length"]?.toLongOrNull() ?: -1L
+        override fun close() {
+            runCatching { body.close() }
+            runCatching { socket.close() }
+        }
     }
 
-    @Volatile
-    private var authenticatorPort: Int = -1
-
-    private fun installSocksAuthenticator(port: Int) {
-        if (authenticatorPort == port) return
-        authenticatorPort = port
-        // SOCKS5 username/password auth in java.net goes through the
-        // default Authenticator; answer only for our loopback proxy.
-        Authenticator.setDefault(object : Authenticator() {
-            override fun getPasswordAuthentication(): PasswordAuthentication? {
-                if (requestorType != RequestorType.PROXY) return null
-                if (requestingHost != "127.0.0.1" || requestingPort != authenticatorPort) {
-                    return null
-                }
-                val creds = socksCredentialsProvider?.credentials() ?: return null
-                return PasswordAuthentication(creds.first, creds.second.toCharArray())
+    /** GET following up to 5 redirects, validating every hop's host. */
+    private fun httpGet(
+        context: Context,
+        start: URL,
+        accept: String = "*/*",
+    ): HttpResponse {
+        var url = start
+        repeat(6) {
+            require(isAllowedUrl(url.toString())) {
+                "URL host not allowed: ${url.host}"
             }
-        })
+            val resp = httpGetOnce(context, url, accept)
+            if (resp.status in 301..308 && resp.status != 304) {
+                val location = resp.headers["location"]
+                resp.close()
+                if (location.isNullOrEmpty()) error("Redirect without Location")
+                url = URL(url, location)
+            } else {
+                return resp
+            }
+        }
+        error("Too many redirects")
+    }
+
+    private fun httpGetOnce(
+        context: Context,
+        url: URL,
+        accept: String,
+    ): HttpResponse {
+        val host = url.host
+        val port = if (url.port > 0) url.port else 443
+        val raw = if (TunnelState.connected.value) {
+            val localPort =
+                app.nextunnel.data.Settings.getInt(context, "localPort", 10808)
+            socksConnect(localPort, host, port)
+        } else {
+            Socket().apply {
+                connect(InetSocketAddress(host, port), 10_000)
+            }
+        }
+        try {
+            raw.soTimeout = 30_000
+            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(raw, host, port, true) as SSLSocket
+            tls.sslParameters = tls.sslParameters.apply {
+                endpointIdentificationAlgorithm = "HTTPS"
+                serverNames = listOf(
+                    javax.net.ssl.SNIHostName(host),
+                )
+            }
+            tls.startHandshake()
+            val path = buildString {
+                append(url.path.ifEmpty { "/" })
+                if (!url.query.isNullOrEmpty()) append('?').append(url.query)
+            }
+            val request = buildString {
+                append("GET ").append(path).append(" HTTP/1.1\r\n")
+                append("Host: ").append(host).append("\r\n")
+                append("User-Agent: NexTunnel\r\n")
+                append("Accept: ").append(accept).append("\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            tls.outputStream.write(request.toByteArray(Charsets.US_ASCII))
+            tls.outputStream.flush()
+
+            val input = BufferedInputStream(tls.inputStream)
+            val statusLine = readLine(input)
+                ?: error("Empty response from $host")
+            val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+                ?: error("Malformed status line: $statusLine")
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readLine(input) ?: break
+                if (line.isEmpty()) break
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    headers[line.substring(0, idx).trim().lowercase()] =
+                        line.substring(idx + 1).trim()
+                }
+            }
+            val body: InputStream = when {
+                headers["transfer-encoding"]
+                    ?.contains("chunked", ignoreCase = true) == true ->
+                    ChunkedInputStream(input, tls)
+                else -> {
+                    val len = headers["content-length"]?.toLongOrNull()
+                    if (len != null) LengthInputStream(input, len, tls)
+                    else CloseSocketInputStream(input, tls)
+                }
+            }
+            return HttpResponse(status, headers, body, tls)
+        } catch (e: Exception) {
+            runCatching { raw.close() }
+            throw e
+        }
+    }
+
+    /** SOCKS5 CONNECT (domain form) through the authenticated inbound. */
+    private fun socksConnect(localPort: Int, host: String, port: Int): Socket {
+        val socket = Socket()
+        try {
+            socket.connect(InetSocketAddress("127.0.0.1", localPort), 10_000)
+            socket.soTimeout = 15_000
+            val out = socket.outputStream
+            val inp = socket.inputStream
+            fun readFully(n: Int): ByteArray {
+                val buf = ByteArray(n)
+                var off = 0
+                while (off < n) {
+                    val r = inp.read(buf, off, n - off)
+                    if (r < 0) throw IOException("SOCKS connection closed")
+                    off += r
+                }
+                return buf
+            }
+            val creds = socksCredentialsProvider?.credentials()
+            if (creds != null) {
+                out.write(byteArrayOf(0x05, 0x01, 0x02)); out.flush()
+                val greet = readFully(2)
+                if (greet[0] != 0x05.toByte() || greet[1] != 0x02.toByte()) {
+                    throw IOException("SOCKS auth method rejected")
+                }
+                val user = creds.first.toByteArray(Charsets.UTF_8)
+                val pass = creds.second.toByteArray(Charsets.UTF_8)
+                out.write(
+                    byteArrayOf(0x01, user.size.toByte()) + user +
+                        byteArrayOf(pass.size.toByte()) + pass,
+                )
+                out.flush()
+                val auth = readFully(2)
+                if (auth[1] != 0.toByte()) {
+                    throw IOException("SOCKS authentication failed")
+                }
+            } else {
+                out.write(byteArrayOf(0x05, 0x01, 0x00)); out.flush()
+                val greet = readFully(2)
+                if (greet[0] != 0x05.toByte() || greet[1] != 0.toByte()) {
+                    throw IOException("SOCKS no-auth rejected")
+                }
+            }
+            val hostBytes = host.toByteArray(Charsets.UTF_8)
+            if (hostBytes.size > 255) throw IOException("Host name too long")
+            out.write(
+                byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()) +
+                    hostBytes +
+                    byteArrayOf((port shr 8).toByte(), port.toByte()),
+            )
+            out.flush()
+            val head = readFully(4)
+            if (head[0] != 0x05.toByte() || head[1] != 0.toByte()) {
+                throw IOException("SOCKS connect failed (${head[1]})")
+            }
+            val addrLen = when (head[3].toInt()) {
+                1 -> 4
+                4 -> 16
+                3 -> readFully(1)[0].toInt() and 0xFF
+                else -> throw IOException("SOCKS bad address type")
+            }
+            readFully(addrLen + 2)
+            return socket
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw e
+        }
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) {
+                if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') {
+                    sb.deleteCharAt(sb.length - 1)
+                }
+                return sb.toString()
+            }
+            sb.append(b.toChar())
+            if (sb.length > 8192) throw IOException("HTTP line too long")
+        }
+    }
+
+    /** Body stream that closes the socket when closed. */
+    private open class CloseSocketInputStream(
+        private val input: InputStream,
+        private val socket: Socket,
+    ) : InputStream() {
+        override fun read(): Int = input.read()
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+            input.read(b, off, len)
+        override fun close() {
+            runCatching { input.close() }
+            runCatching { socket.close() }
+        }
+    }
+
+    private class LengthInputStream(
+        input: InputStream,
+        private var remaining: Long,
+        socket: Socket,
+    ) : CloseSocketInputStream(input, socket) {
+        override fun read(): Int {
+            if (remaining <= 0) return -1
+            val r = super.read()
+            if (r >= 0) remaining--
+            return r
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0) return -1
+            val r = super.read(b, off, minOf(len.toLong(), remaining).toInt())
+            if (r > 0) remaining -= r
+            return r
+        }
+    }
+
+    private class ChunkedInputStream(
+        private val input: BufferedInputStream,
+        socket: Socket,
+    ) : CloseSocketInputStream(input, socket) {
+        private var chunkRemaining = 0L
+        private var finished = false
+
+        private fun nextChunk(): Boolean {
+            // Consume trailing CRLF of the previous chunk.
+            val line = readChunkLine() ?: return false
+            val size = line.substringBefore(';').trim()
+                .toLongOrNull(16) ?: throw IOException("Bad chunk size: $line")
+            if (size == 0L) {
+                // Trailer headers until empty line.
+                while (true) {
+                    val trailer = readChunkLine() ?: break
+                    if (trailer.isEmpty()) break
+                }
+                finished = true
+                return false
+            }
+            chunkRemaining = size
+            return true
+        }
+
+        private fun readChunkLine(): String? {
+            val sb = StringBuilder()
+            while (true) {
+                val b = input.read()
+                if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+                if (b == '\n'.code) {
+                    if (sb.isNotEmpty() && sb[sb.length - 1] == '\r') {
+                        sb.deleteCharAt(sb.length - 1)
+                    }
+                    return sb.toString()
+                }
+                sb.append(b.toChar())
+                if (sb.length > 8192) throw IOException("Chunk line too long")
+            }
+        }
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            val n = read(one, 0, 1)
+            return if (n < 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (finished) return -1
+            if (chunkRemaining == 0L) {
+                if (!nextChunk()) return -1
+            }
+            val toRead = minOf(len.toLong(), chunkRemaining).toInt()
+            val n = input.read(b, off, toRead)
+            if (n < 0) {
+                finished = true
+                return -1
+            }
+            chunkRemaining -= n
+            if (chunkRemaining == 0L) {
+                // Trailing CRLF after chunk data.
+                val cr = input.read()
+                val lf = input.read()
+                if (cr != '\r'.code || lf != '\n'.code) {
+                    throw IOException("Bad chunk terminator")
+                }
+            }
+            return n
+        }
     }
 
     // ---- check ----------------------------------------------------------
 
     /** Newer release, or null if up to date. Throws on failure. */
-    fun check(context: Context, currentVersion: String): UpdateInfo? =
-        checkVia(proxyFor(context), currentVersion)
-
-    private fun checkVia(proxy: Proxy, currentVersion: String): UpdateInfo? {
-        val conn = openGet(URL(LATEST), proxy)
+    fun check(context: Context, currentVersion: String): UpdateInfo? {
+        val resp = httpGet(
+            context, URL(LATEST), accept = "application/vnd.github+json",
+        )
         try {
-            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-            val json = JSONObject(conn.inputStream.bufferedReader().readText())
+            if (resp.status != 200) error("HTTP ${resp.status}")
+            val json = JSONObject(resp.body.bufferedReader().readText())
             val tag = json.optString("tag_name").removePrefix("v")
             if (tag.isEmpty() || !isNewer(tag, currentVersion)) return null
             var apkUrl = ""
@@ -134,7 +411,7 @@ object UpdateManager {
                 .takeIf { isAllowedUrl(it) } ?: ""
             return UpdateInfo(tag, apkUrl, pageUrl, sha256Url)
         } finally {
-            conn.disconnect()
+            resp.close()
         }
     }
 
@@ -203,16 +480,15 @@ object UpdateManager {
             require(isAllowedUrl(state.info.sha256Url)) {
                 "No SHA-256 asset for this release"
             }
-            val proxy = proxyFor(context)
-            val expectedHash = fetchExpectedHash(state.info.sha256Url, proxy)
+            val expectedHash = fetchExpectedHash(context, state.info.sha256Url)
 
-            val conn = openGetFollowingRedirects(URL(state.info.apkUrl), proxy)
+            val resp = httpGet(context, URL(state.info.apkUrl))
             try {
-                if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-                val total = conn.contentLengthLong
+                if (resp.status != 200) error("HTTP ${resp.status}")
+                val total = resp.contentLength
                 val digest = MessageDigest.getInstance("SHA-256")
                 var done = 0L
-                conn.inputStream.use { input ->
+                resp.body.use { input ->
                     part.outputStream().use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
@@ -234,7 +510,7 @@ object UpdateManager {
                     error("SHA-256 mismatch")
                 }
             } finally {
-                conn.disconnect()
+                resp.close()
             }
 
             if (!verifyApkCertificate(context, part)) {
@@ -253,15 +529,15 @@ object UpdateManager {
         }
     }
 
-    private fun fetchExpectedHash(url: String, proxy: Proxy): String {
-        val conn = openGetFollowingRedirects(URL(url), proxy)
+    private fun fetchExpectedHash(context: Context, url: String): String {
+        val resp = httpGet(context, URL(url))
         try {
-            if (conn.responseCode != 200) error("SHA-256 fetch HTTP ${conn.responseCode}")
-            val text = conn.inputStream.bufferedReader().readText()
+            if (resp.status != 200) error("SHA-256 fetch HTTP ${resp.status}")
+            val text = resp.body.bufferedReader().readText()
             return Regex("[0-9a-fA-F]{64}").find(text)?.value
                 ?: error("SHA-256 asset malformed")
         } finally {
-            conn.disconnect()
+            resp.close()
         }
     }
 
@@ -359,33 +635,6 @@ object UpdateManager {
         val u = URL(url)
         u.protocol == "https" && u.host in ALLOWED_HOSTS
     }.getOrDefault(false)
-
-    private fun openGet(url: URL, proxy: Proxy): HttpURLConnection =
-        (url.openConnection(proxy) as HttpURLConnection).apply {
-            setRequestProperty("User-Agent", "NexTunnel")
-            connectTimeout = 10_000
-            readTimeout = 30_000
-            instanceFollowRedirects = false
-        }
-
-    /** Manual redirects so every hop's host is validated. */
-    private fun openGetFollowingRedirects(start: URL, proxy: Proxy): HttpURLConnection {
-        var url = start
-        repeat(5) {
-            require(isAllowedUrl(url.toString())) { "URL host not allowed: ${url.host}" }
-            val conn = openGet(url, proxy)
-            val code = conn.responseCode
-            if (code in 301..308 && code != 304) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (location.isNullOrEmpty()) error("Redirect without Location")
-                url = URL(url, location)
-            } else {
-                return conn
-            }
-        }
-        error("Too many redirects")
-    }
 
     private fun ByteArray.toHex(): String =
         joinToString("") { "%02x".format(it) }
