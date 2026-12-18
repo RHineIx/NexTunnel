@@ -57,6 +57,11 @@ def load_key():
 def load_cert(release):
     if not release:
         return bytes(32)  # dev builds: no certificate binding
+    if "NEXFILE_CERT_SHA256" not in os.environ and \
+            os.environ.get("NEXFILE_REQUIRE_KEY") != "1":
+        print("WARNING: binding to the default release certificate; "
+              "a locally signed (debug) APK will derive the wrong key. "
+              "Set NEXFILE_CERT_SHA256 to that APK's signing cert.")
     raw = os.environ.get("NEXFILE_CERT_SHA256", DEFAULT_CERT_SHA256).strip()
     cert = bytes.fromhex(raw)
     if len(cert) != 32:

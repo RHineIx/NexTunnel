@@ -1195,7 +1195,12 @@ private fun parseImportText(text: String): List<TunnelConfig> {
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
         parseImportJson(trimmed)?.let { return it }
     }
-    return trimmed.lines().mapNotNull { line ->
+    // Rejoin links wrapped across lines by chat apps: a newline that is
+    // not followed by a new scheme belongs to the previous link.
+    val joined = trimmed.replace(
+        Regex("\\n(?!\\s*(nex|vless|vmess|trojan|ss|ssh)://)"), "",
+    )
+    return joined.lines().mapNotNull { line ->
         val l = line.trim()
         if (l.startsWith("nex://")) app.nextunnel.engine.NexFile.fromLink(l)
         else LinkParser.parse(l)

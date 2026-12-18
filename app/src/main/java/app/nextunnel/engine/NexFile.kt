@@ -45,9 +45,13 @@ object NexFile {
                     android.content.pm.PackageManager.GET_SIGNATURES,
                 ).signatures
             }
-            val der = certs?.firstOrNull()?.toByteArray() ?: return
+            val der = certs?.firstOrNull()?.toByteArray()
+                ?: error("no signing certificate found")
             java.security.MessageDigest.getInstance("SHA-256").digest(der)
-        }.getOrDefault(ByteArray(32))
+        }.getOrElse {
+            TunnelState.log("WARN", "NexFile: signing certificate unavailable, .nex import may fail")
+            ByteArray(32)
+        }
     }
 
     private fun assembleKey(): ByteArray {
@@ -192,7 +196,8 @@ object NexFile {
         )
 
     fun fromLink(link: String): TunnelConfig? = runCatching {
-        val data = link.trim().removePrefix("nex://")
+        // Chat apps may wrap long links with real line breaks.
+        val data = link.trim().removePrefix("nex://").filterNot { it.isWhitespace() }
         val bytes = android.util.Base64.decode(
             data, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP,
         )
@@ -206,10 +211,10 @@ object NexFile {
         val header = bytes.copyOfRange(6, 6 + headerLen)
         val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
         val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
-        val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
-        val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)))
         val h = JSONObject(String(header, Charsets.UTF_8))
         if (h.optInt("v", 0) != 2) return null
+        val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
+        val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)))
         cfg.copy(
             id = System.currentTimeMillis(),
             locked = cfg.locked || h.optBoolean("locked", false),
