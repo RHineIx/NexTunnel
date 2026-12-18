@@ -847,8 +847,25 @@ private fun ConfigsScreen(
                 val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
                     app.nextunnel.engine.NexFile.importAll(bytes)
                 } else parseImportText(String(bytes, Charsets.UTF_8))
-                if (parsed.isNotEmpty()) onImport(parsed)
-                else TunnelState.log("ERROR", "File import: no valid config found")
+                if (parsed.isNotEmpty()) {
+                    onImport(parsed)
+                    TunnelState.log("INFO", "Imported ${parsed.size} config(s) from file")
+                    android.widget.Toast.makeText(
+                        context, "Imported ${parsed.size} config(s)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    val message = when {
+                        bytes.isEmpty() -> "Could not read the selected file"
+                        app.nextunnel.engine.NexFile.headerVersion(bytes) == 1 ->
+                            "Old .nex v1 file: convert it to v2 first"
+                        else -> "No valid config found in file"
+                    }
+                    TunnelState.log("ERROR", "File import: $message")
+                    android.widget.Toast.makeText(
+                        context, message, android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }
     }
@@ -1167,15 +1184,114 @@ private fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Uni
     }
 }
 
-/** Parse pasted text: nex:// links and standard share links, one per line. */
+/**
+ * Parse imported text: nex:// links, standard share links (one per line),
+ * a NexTunnel config JSON (object or array), or a raw Xray config JSON
+ * whose proxy outbound becomes a config.
+ */
 private fun parseImportText(text: String): List<TunnelConfig> {
     val trimmed = text.trim()
     if (trimmed.isBlank()) return emptyList()
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        parseImportJson(trimmed)?.let { return it }
+    }
     return trimmed.lines().mapNotNull { line ->
         val l = line.trim()
         if (l.startsWith("nex://")) app.nextunnel.engine.NexFile.fromLink(l)
         else LinkParser.parse(l)
     }.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+}
+
+private fun parseImportJson(text: String): List<TunnelConfig>? = runCatching {
+    val configs = mutableListOf<TunnelConfig>()
+    fun addObject(o: org.json.JSONObject) {
+        when {
+            o.has("outbounds") -> xrayJsonToConfig(o)?.let { configs.add(it) }
+            o.has("server") -> configs.add(ConfigStore.fromJson(o))
+        }
+    }
+    if (text.startsWith("[")) {
+        val arr = org.json.JSONArray(text)
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { addObject(it) }
+    } else {
+        addObject(org.json.JSONObject(text))
+    }
+    configs.filter { it.server.isNotBlank() && it.port in 1..65535 }
+        .mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+        .ifEmpty { null }
+}.getOrNull()
+
+/** First proxy outbound of a raw Xray config as a TunnelConfig. */
+private fun xrayJsonToConfig(root: org.json.JSONObject): TunnelConfig? {
+    val outbounds = root.optJSONArray("outbounds") ?: return null
+    for (i in 0 until outbounds.length()) {
+        val ob = outbounds.optJSONObject(i) ?: continue
+        val protocol = when (ob.optString("protocol").lowercase()) {
+            "vless" -> Protocol.VLESS
+            "vmess" -> Protocol.VMESS
+            "trojan" -> Protocol.TROJAN
+            "shadowsocks" -> Protocol.SHADOWSOCKS
+            else -> continue
+        }
+        val settings = ob.optJSONObject("settings") ?: continue
+        val stream = ob.optJSONObject("streamSettings") ?: org.json.JSONObject()
+        val security = when (stream.optString("security").lowercase()) {
+            "tls" -> Security.TLS
+            "reality" -> Security.REALITY
+            else -> Security.NONE
+        }
+        val tls = stream.optJSONObject("tlsSettings") ?: org.json.JSONObject()
+        val reality = stream.optJSONObject("realitySettings") ?: org.json.JSONObject()
+        val ws = stream.optJSONObject("wsSettings") ?: org.json.JSONObject()
+        val grpc = stream.optJSONObject("grpcSettings") ?: org.json.JSONObject()
+        val xhttp = stream.optJSONObject("xhttpSettings") ?: org.json.JSONObject()
+        val tcp = stream.optJSONObject("tcpSettings") ?: org.json.JSONObject()
+        val base = TunnelConfig(
+            id = System.currentTimeMillis(),
+            name = root.optString("remarks").ifBlank {
+                ob.optString("tag").ifBlank { "Imported" }
+            },
+            server = "", port = 443, protocol = protocol, security = security,
+            network = stream.optString("network", "tcp").ifBlank { "tcp" },
+            sni = tls.optString("serverName").ifBlank { reality.optString("serverName") },
+            host = ws.optJSONObject("headers")?.optString("Host")
+                ?.ifBlank { xhttp.optString("host") } ?: xhttp.optString("host"),
+            path = ws.optString("path").ifBlank { xhttp.optString("path") },
+            serviceName = grpc.optString("serviceName"),
+            fingerprint = tls.optString("fingerprint")
+                .ifBlank { reality.optString("fingerprint") }.ifBlank { "chrome" },
+            publicKey = reality.optString("publicKey"),
+            shortId = reality.optString("shortId"),
+            spiderX = reality.optString("spiderX"),
+            allowInsecure = tls.optBoolean("allowInsecure"),
+            alpn = tls.optJSONArray("alpn")?.let { a ->
+                (0 until a.length()).joinToString(",") { a.optString(it) }
+            }?.ifBlank { "h2,http/1.1" } ?: "h2,http/1.1",
+            headerType = tcp.optJSONObject("header")?.optString("type")
+                ?.ifBlank { "none" } ?: "none",
+        )
+        val vnext = settings.optJSONArray("vnext")?.optJSONObject(0)
+        if (vnext != null) {
+            val user = vnext.optJSONArray("users")?.optJSONObject(0)
+                ?: org.json.JSONObject()
+            return base.copy(
+                server = vnext.optString("address"),
+                port = vnext.optInt("port", 443),
+                uuid = user.optString("id"),
+                flow = user.optString("flow"),
+                alterId = user.optInt("alterId"),
+                encryption = user.optString("encryption", "none").ifBlank { "none" },
+            )
+        }
+        val server = settings.optJSONArray("servers")?.optJSONObject(0) ?: continue
+        return base.copy(
+            server = server.optString("address"),
+            port = server.optInt("port", 443),
+            password = server.optString("password"),
+            method = server.optString("method", "aes-256-gcm").ifBlank { "aes-256-gcm" },
+        )
+    }
+    return null
 }
 
 private fun readBounded(input: java.io.InputStream, limit: Int = 2_000_000): ByteArray {

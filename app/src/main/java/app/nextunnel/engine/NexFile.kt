@@ -126,6 +126,14 @@ object NexFile {
     fun isNexFile(bytes: ByteArray): Boolean =
         bytes.size > 6 && MAGIC.indices.all { bytes[it] == MAGIC[it] }
 
+    /** Format version from the plaintext header, or 0 if unreadable. */
+    fun headerVersion(bytes: ByteArray): Int = runCatching {
+        if (!isNexFile(bytes)) return 0
+        val headerLen = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+        JSONObject(String(bytes.copyOfRange(6, 6 + headerLen), Charsets.UTF_8))
+            .optInt("v", 0)
+    }.getOrDefault(0)
+
     fun export(config: TunnelConfig, lockedIn: Boolean, expiresAtIn: Long): ByteArray {
         // Never weaken existing protection through re-export.
         val locked = lockedIn || config.locked
