@@ -48,7 +48,7 @@ object UpdateManager {
     private const val RELEASE_CERT_SHA256 =
         "0e5a42e86e264405e55937c4fca5ebb9fb77227ffb45516fb7691dadd8b90aa5"
 
-    private val ALLOWED_HOSTS = setOf("api.github.com", "github.com", "objects.githubusercontent.com")
+    private val ALLOWED_HOSTS = setOf("api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 
     @Volatile
     var socksCredentialsProvider: SocksCredentialsProvider? =
