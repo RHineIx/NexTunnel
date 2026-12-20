@@ -183,17 +183,7 @@ internal fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(
-                    text = buildAnnotatedString {
-                        append("Ne")
-                        // Fixed launcher-brand mint; independent of theme accent.
-                        withStyle(SpanStyle(color = NexColors.BrandMint)) { append("x") }
-                        append("Tunnel")
-                    },
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = NexColors.TextPrimary,
-                )
+                HomeBrandTitle()
             }
         },
     ) {
