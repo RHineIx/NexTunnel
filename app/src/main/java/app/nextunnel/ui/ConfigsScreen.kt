@@ -586,7 +586,7 @@ internal fun ConfigsScreen(
             Spacer(Modifier.height(12.dp))
         }
 
-        PrimaryButton(R.drawable.ic_tabler_plus, "Add manually", onAdd)
+        PrimaryButton(R.drawable.ic_tabler_plus, "Add manually", Modifier.cardEntrance(configs.size.coerceAtLeast(1) + 1), onAdd)
         Spacer(Modifier.height(18.dp))
     }
 }

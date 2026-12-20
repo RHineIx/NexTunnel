@@ -563,13 +563,13 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             ) {
                 BottomNavFade(modifier = Modifier, height = navHeight)
             }
+            EntranceScope {
             AnimatedVisibility(
                 visible = !imeVisible,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 enter = fadeIn(tween(180, easing = NexMotionEasing)),
                 exit = fadeOut(tween(140, easing = NexMotionEasing)),
             ) {
-                EntranceScope {
                 Box(
                     modifier = Modifier
                         .cardEntrance(2)

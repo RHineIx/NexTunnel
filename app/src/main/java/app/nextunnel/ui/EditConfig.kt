@@ -265,7 +265,7 @@ fun EditConfigScreen(
     ) {
 
         // Protocol picker chips
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.cardEntrance(0), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Protocol.entries.take(3).forEach { item ->
                 Chip(item.label, protocol == item, Modifier.weight(1f)) {
                     protocol = item
@@ -275,7 +275,7 @@ fun EditConfigScreen(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.cardEntrance(1), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Protocol.entries.drop(3).forEach { item ->
                 Chip(item.label, protocol == item, Modifier.weight(1f)) { protocol = item }
             }
@@ -506,7 +506,7 @@ fun EditConfigScreen(
             Text(error, color = Color(0xFFF87171), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(16.dp))
-        PrimaryButton(R.drawable.ic_tabler_device_floppy, "Save config") {
+        PrimaryButton(R.drawable.ic_tabler_device_floppy, "Save config", Modifier.cardEntrance(4)) {
             error = validate()
             if (error.isBlank()) onSave(build())
         }

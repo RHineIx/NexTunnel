@@ -559,7 +559,7 @@ internal fun SettingsScreen(
         Text(
             "Version $currentVersion",
             fontSize = 12.sp, color = NexColors.TextSecondary,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
+            modifier = Modifier.align(Alignment.CenterHorizontally).cardEntrance(4),
         )
         Spacer(Modifier.height(18.dp))
     }

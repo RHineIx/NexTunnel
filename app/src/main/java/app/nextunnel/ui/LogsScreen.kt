@@ -244,7 +244,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 },
             )
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.cardEntrance(0), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Debug logs", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("Local time", fontSize = 12.sp, color = NexColors.TextSecondary)
@@ -252,7 +252,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 NexSwitch(captureDebug) { captureDebug = it; followLatest = true }
             }
             Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.cardEntrance(1), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Shown: ${visible.size} · Retained: ${source.size}",
                     fontSize = 12.5.sp, color = NexColors.TextSecondary,
