@@ -219,10 +219,11 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = navClearance),
         ) {
-            visible.forEach { (pkg, label) ->
+            visible.forEachIndexed { index, (pkg, label) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .cardEntrance(index + 1)
                         .clip(RoundedCornerShape(16.dp))
                         .motionClickable {
                             selected = if (pkg in selected) selected - pkg else selected + pkg

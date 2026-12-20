@@ -192,6 +192,7 @@ internal fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .cardEntrance(0)
                 .clip(RoundedCornerShape(28.dp))
                 .background(NexColors.Surface)
                 .animateContentSize(tween(300))
@@ -320,6 +321,7 @@ internal fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .cardEntrance(1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .motionClickable { onOpenConfigs() }
@@ -366,6 +368,7 @@ internal fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .cardEntrance(1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .padding(22.dp),

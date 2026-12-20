@@ -282,14 +282,14 @@ fun EditConfigScreen(
         }
         Spacer(Modifier.height(16.dp))
 
-        SectionCard("Server") {
+        SectionCard("Server", entranceIndex = 0) {
             NexField("NAME", name, { name = it })
             NexField("SERVER / ADDRESS", server, { server = it })
             NexField("PORT", port, { port = it.filter(Char::isDigit) }, KeyboardType.Number)
         }
         Spacer(Modifier.height(14.dp))
 
-        SectionCard("Credentials") {
+        SectionCard("Credentials", entranceIndex = 1) {
             when (protocol) {
                 Protocol.VLESS, Protocol.VMESS -> {
                     NexField("UUID", uuid, { uuid = it })
@@ -329,7 +329,7 @@ fun EditConfigScreen(
         Spacer(Modifier.height(14.dp))
 
         if (!isSsh) {
-            SectionCard("Transport") {
+            SectionCard("Transport", entranceIndex = 2) {
                 DropdownRow(
                     "NETWORK", network,
                     listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade"),
@@ -352,7 +352,7 @@ fun EditConfigScreen(
             }
             Spacer(Modifier.height(14.dp))
 
-            SectionCard("Security / TLS") {
+            SectionCard("Security / TLS", entranceIndex = 3) {
                 // Explicit TLS on/off, as requested: off = security none.
                 ToggleRow(
                     "Enable TLS",
@@ -389,7 +389,7 @@ fun EditConfigScreen(
             }
             Spacer(Modifier.height(14.dp))
         } else {
-            SectionCard("Inject") {
+            SectionCard("Inject", entranceIndex = 4) {
                 DropdownRow(
                     "MODE", injectMode,
                     listOf("direct", "payload", "sni", "payload_sni"),
@@ -417,7 +417,7 @@ fun EditConfigScreen(
             }
             Spacer(Modifier.height(14.dp))
             if (protocol == Protocol.SSH_DNSTT) {
-                SectionCard("DNSTT") {
+                SectionCard("DNSTT", entranceIndex = 5) {
                     NexField("DNSTT DOMAIN", dnsttDomain, { dnsttDomain = it })
                     NexField("DNSTT PUBLIC KEY", dnsttPubKey, { dnsttPubKey = it })
                     NexField("DNS SERVER (HOST:PORT)", dnsServer, { dnsServer = it })
@@ -426,7 +426,7 @@ fun EditConfigScreen(
             }
         }
 
-        SectionCard("Export (.nex)") {
+        SectionCard("Export (.nex)", entranceIndex = 6) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(R.drawable.ic_tabler_lock), null,
@@ -515,10 +515,11 @@ fun EditConfigScreen(
 }
 
 @Composable
-fun SectionCard(title: String, content: @Composable () -> Unit) {
+fun SectionCard(title: String, entranceIndex: Int = 0, content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .cardEntrance(entranceIndex)
             .clip(RoundedCornerShape(24.dp))
             .background(NexColors.Surface)
             .animateContentSize(tween(220, easing = NexMotionEasing))

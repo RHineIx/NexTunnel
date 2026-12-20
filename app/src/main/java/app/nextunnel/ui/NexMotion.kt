@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
@@ -167,4 +168,31 @@ internal fun DialogInputScope(content: @Composable () -> Unit) {
     val dismiss = rememberDismissInput(state, imeVisible)
     BackHandler(enabled = state.hasFocus || imeVisible) { dismiss() }
     CompositionLocalProvider(LocalInputFocus provides state, content = content)
+}
+
+
+/** One clock per page entry; data updates and newly inserted rows never restart it. */
+internal val LocalEntranceClock = compositionLocalOf<androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>?> { null }
+
+@Composable
+internal fun EntranceScope(content: @Composable () -> Unit) {
+    val clock = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        clock.animateTo(1f, tween(600, easing = androidx.compose.animation.core.LinearEasing))
+    }
+    CompositionLocalProvider(LocalEntranceClock provides clock, content = content)
+}
+
+@Composable
+internal fun Modifier.cardEntrance(index: Int = 0): Modifier {
+    val clock = LocalEntranceClock.current ?: return this
+    return graphicsLayer {
+        val elapsed = clock.value * 600f
+        val delay = index.coerceIn(0, 4) * 55f
+        val progress = NexMotionEasing.transform(((elapsed - delay) / 360f).coerceIn(0f, 1f))
+        alpha = progress
+        translationY = 14.dp.toPx() * (1f - progress)
+        scaleX = 0.985f + 0.015f * progress
+        scaleY = scaleX
+    }
 }

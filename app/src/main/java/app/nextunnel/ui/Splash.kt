@@ -83,8 +83,7 @@ object SplashReplay {
 
 private const val SplashHoldMillis = 850L
 private const val TitleTravelMillis = 820
-private const val RevealDelayMillis = 525L
-private const val RevealMillis = 480
+private const val RevealMillis = TitleTravelMillis
 private const val SplashScale = 42f / 24f
 
 /** Only the active startup overlay may claim the Home title's position. */
@@ -190,7 +189,6 @@ private fun SplashSequence(replay: Boolean, content: @Composable () -> Unit) {
         if (target != null) {
             coroutineScope {
                 launch {
-                    delay(RevealDelayMillis)
                     reveal.animateTo(1f, tween(RevealMillis, easing = NexMotionEasing))
                 }
                 travel.animateTo(1f, tween(TitleTravelMillis, easing = NexMotionEasing))

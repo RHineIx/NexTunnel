@@ -212,7 +212,7 @@ internal fun SettingsScreen(
     }
 
     GlassScrollPage(header = { ScreenTitle("Settings") }) {
-        SectionCard("Appearance") {
+        SectionCard("Appearance", entranceIndex = 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
                     ThemeOption(
@@ -236,7 +236,7 @@ internal fun SettingsScreen(
             ToggleRow("Dynamic colors", dynamicColors, R.drawable.ic_tabler_palette) { onDynamicColors(it) }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Connection") {
+        SectionCard("Connection", entranceIndex = 1) {
             NexField("LOCAL SOCKS PORT", localPort, { value ->
                 localPort = value.filter(Char::isDigit).take(5)
                 localPort.toIntOrNull()?.let {
@@ -303,7 +303,7 @@ internal fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("DNS") {
+        SectionCard("DNS", entranceIndex = 2) {
             NexField("PRIMARY DNS", dns1, {
                 dns1 = it
                 if (validDns(it)) Settings.putString(context, "dns1", it.trim())
@@ -314,7 +314,7 @@ internal fun SettingsScreen(
             }, error = dns2Error)
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Per-app proxy") {
+        SectionCard("Per-app proxy", entranceIndex = 3) {
             ToggleRow("Only selected apps use the tunnel", perApp, R.drawable.ic_tabler_apps) {
                 perApp = it; Settings.putBool(context, "perApp", it)
             }
@@ -335,7 +335,7 @@ internal fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Updates") {
+        SectionCard("Updates", entranceIndex = 4) {
             var autoUpdate by remember {
                 mutableStateOf(Settings.getBool(context, "autoUpdateCheck", true))
             }
@@ -494,7 +494,7 @@ internal fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("About") {
+        SectionCard("About", entranceIndex = 5) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

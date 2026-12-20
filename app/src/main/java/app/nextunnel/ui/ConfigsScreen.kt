@@ -458,7 +458,7 @@ internal fun ConfigsScreen(
     }
 
     GlassScrollPage(header = { ScreenTitle("Configs") }) {
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(modifier = Modifier.cardEntrance(0), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             ImportAction(R.drawable.ic_tabler_link, "Link", Modifier.weight(1f)) { importOpen = true }
             ImportAction(R.drawable.ic_tabler_scan, "Scan QR", Modifier.weight(1f)) {
                 scanOpen = true
@@ -476,6 +476,7 @@ internal fun ConfigsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .cardEntrance(1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .padding(26.dp),
@@ -491,11 +492,12 @@ internal fun ConfigsScreen(
             Spacer(Modifier.height(16.dp))
         }
 
-        configs.forEach { config ->
+        configs.forEachIndexed { index, config ->
             val isSelected = config.id == selectedId
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .cardEntrance(index + 1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .border(
