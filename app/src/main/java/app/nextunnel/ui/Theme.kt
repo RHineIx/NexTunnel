@@ -10,6 +10,40 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import app.nextunnel.R
+
+/** Bundled Inter so weights render truly bold on every device. */
+val NexFont = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold),
+    Font(R.font.inter_extrabold, FontWeight.ExtraBold),
+)
+
+private val NexTypography = Typography().let { base ->
+    Typography(
+        displayLarge = base.displayLarge.copy(fontFamily = NexFont),
+        displayMedium = base.displayMedium.copy(fontFamily = NexFont),
+        displaySmall = base.displaySmall.copy(fontFamily = NexFont),
+        headlineLarge = base.headlineLarge.copy(fontFamily = NexFont),
+        headlineMedium = base.headlineMedium.copy(fontFamily = NexFont),
+        headlineSmall = base.headlineSmall.copy(fontFamily = NexFont),
+        titleLarge = base.titleLarge.copy(fontFamily = NexFont),
+        titleMedium = base.titleMedium.copy(fontFamily = NexFont),
+        titleSmall = base.titleSmall.copy(fontFamily = NexFont),
+        bodyLarge = base.bodyLarge.copy(fontFamily = NexFont),
+        bodyMedium = base.bodyMedium.copy(fontFamily = NexFont),
+        bodySmall = base.bodySmall.copy(fontFamily = NexFont),
+        labelLarge = base.labelLarge.copy(fontFamily = NexFont),
+        labelMedium = base.labelMedium.copy(fontFamily = NexFont),
+        labelSmall = base.labelSmall.copy(fontFamily = NexFont),
+    )
+}
 
 enum class ThemeMode { System, Light, Dark }
 
@@ -117,7 +151,7 @@ fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
             surfaceContainerHighest = NexColors.Circle,
         )
     }
-    MaterialTheme(colorScheme = scheme) {
+    MaterialTheme(colorScheme = scheme, typography = NexTypography) {
         CompositionLocalProvider(LocalContentColor provides NexColors.TextPrimary) {
             content()
         }

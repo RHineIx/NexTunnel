@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NexTunnel" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0A0B0E</item>
+        <item name="android:statusBarColor">#0A0B0E</item>
+        <item name="android:navigationBarColor">#0A0B0E</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <!-- Blank system splash: our own Compose splash follows immediately,
+             so showing the launcher icon here would look like two splashes. -->
+        <item name="android:windowSplashScreenBackground">#0A0B0E</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
+    </style>
+</resources>

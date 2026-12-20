@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import app.nextunnel.ui.NexTunnelApp
+import app.nextunnel.ui.SplashGate
 
 class MainActivity : ComponentActivity() {
     private val importUri = mutableStateOf<Uri?>(null)
@@ -18,7 +19,9 @@ class MainActivity : ComponentActivity() {
         importUri.value = intent?.data
         enableEdgeToEdge()
         setContent {
-            NexTunnelApp(importUri.value) { importUri.value = null }
+            SplashGate {
+                NexTunnelApp(importUri.value) { importUri.value = null }
+            }
         }
     }
 

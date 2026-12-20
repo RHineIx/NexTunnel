@@ -191,7 +191,7 @@ internal fun HomeScreen(
                         append("Tunnel")
                     },
                     fontSize = 24.sp,
-                    fontWeight = FontWeight.Black,
+                    fontWeight = FontWeight.Bold,
                     color = NexColors.TextPrimary,
                 )
             }

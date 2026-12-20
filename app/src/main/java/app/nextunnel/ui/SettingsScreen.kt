@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
@@ -258,6 +259,23 @@ internal fun SettingsScreen(
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
             ToggleRow("Logs", logsEnabled, R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable { SplashReplay.trigger++ }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_refresh), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp),
+                )
+                Spacer(Modifier.size(13.dp))
+                Text("Replay splash & permissions", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Icon(
+                    painterResource(R.drawable.ic_tabler_chevron_right), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                )
+            }
             var batteryExempt by remember { mutableStateOf(false) }
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
