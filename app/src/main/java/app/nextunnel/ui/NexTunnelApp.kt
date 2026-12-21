@@ -225,12 +225,17 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         if (!Settings.getBool(context, "autoUpdateCheck", true)) return@LaunchedEffect
         val now = System.currentTimeMillis()
         if (now - lastAutoCheck < 10 * 60 * 1000L && lastAutoCheck != 0L) return@LaunchedEffect
-        lastAutoCheck = now
         val result = withContext(Dispatchers.IO) {
             runCatching { UpdateManager.check(context, currentVersion) }
         }
-        result.onSuccess { if (it != null) updateInfo = it }
-            .onFailure { lastAutoCheck = 0L } // allow retry on next connect
+        // Throttle only successful checks. Stamping the attempt up front
+        // would block the retry when connecting cancels a still-running
+        // direct check (the common open-then-connect-quickly case), and a
+        // failed check must stay retryable on the next connect.
+        result.onSuccess {
+            lastAutoCheck = System.currentTimeMillis()
+            if (it != null) updateInfo = it
+        }
     }
     val persistScope = rememberCoroutineScope()
     var persistJob by remember { mutableStateOf<Job?>(null) }
