@@ -202,6 +202,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
         Text(
             "${selected.size} selected · applied on next connect",
             fontSize = 12.sp, color = NexColors.TextSecondary,
+            modifier = Modifier.cardEntrance(0),
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
@@ -210,7 +211,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
             leadingIcon = {
                 Icon(painterResource(R.drawable.ic_tabler_search), null, tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp))
             },
-            modifier = Modifier.fillMaxWidth().trackInputFocus(),
+            modifier = Modifier.fillMaxWidth().cardEntrance(0).trackInputFocus(),
             colors = nexTextFieldColors(), shape = RoundedCornerShape(16.dp),
         )
         Spacer(Modifier.height(12.dp))
@@ -219,10 +220,11 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = navClearance),
         ) {
-            visible.forEach { (pkg, label) ->
+            visible.forEachIndexed { index, (pkg, label) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .cardEntrance(index + 1)
                         .clip(RoundedCornerShape(16.dp))
                         .motionClickable {
                             selected = if (pkg in selected) selected - pkg else selected + pkg

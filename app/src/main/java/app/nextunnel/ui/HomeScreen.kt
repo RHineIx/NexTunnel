@@ -183,17 +183,7 @@ internal fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                Text(
-                    text = buildAnnotatedString {
-                        append("Ne")
-                        // Fixed launcher-brand mint; independent of theme accent.
-                        withStyle(SpanStyle(color = NexColors.BrandMint)) { append("x") }
-                        append("Tunnel")
-                    },
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = NexColors.TextPrimary,
-                )
+                HomeBrandTitle()
             }
         },
     ) {
@@ -202,6 +192,7 @@ internal fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .cardEntrance(0)
                 .clip(RoundedCornerShape(28.dp))
                 .background(NexColors.Surface)
                 .animateContentSize(tween(300))
@@ -330,6 +321,7 @@ internal fun HomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .cardEntrance(1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .motionClickable { onOpenConfigs() }
@@ -376,6 +368,7 @@ internal fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .cardEntrance(1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .padding(22.dp),

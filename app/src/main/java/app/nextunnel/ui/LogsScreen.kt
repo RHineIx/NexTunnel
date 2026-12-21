@@ -244,7 +244,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 },
             )
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.cardEntrance(0), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Debug logs", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text("Local time", fontSize = 12.sp, color = NexColors.TextSecondary)
@@ -252,7 +252,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 NexSwitch(captureDebug) { captureDebug = it; followLatest = true }
             }
             Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(modifier = Modifier.cardEntrance(1), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Shown: ${visible.size} · Retained: ${source.size}",
                     fontSize = 12.5.sp, color = NexColors.TextSecondary,
@@ -274,7 +274,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().cardEntrance(1), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("DEBUG", "INFO", "WARN", "ERROR").forEach { level ->
                     val count = source.count { it.level == level }
                     val active = levelFilter == level
@@ -296,7 +296,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
             }
             if (visible.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = navClearance),
+                    modifier = Modifier.fillMaxWidth().weight(1f).cardEntrance(2).padding(bottom = navClearance),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -309,7 +309,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxWidth().weight(1f).cardEntrance(2),
                     state = listState,
                     contentPadding = PaddingValues(top = 10.dp, bottom = navClearance),
                 ) {

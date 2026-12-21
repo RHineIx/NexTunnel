@@ -465,6 +465,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                     androidx.compose.runtime.CompositionLocalProvider(
                         LocalPageActive provides active,
                     ) {
+                    EntranceScope {
                     when {
                         screen == "edit" -> EditConfigScreen(
                             initial = editingConfig,
@@ -549,6 +550,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                         )
                     }
                     }
+                    }
                 }
             }
             // Match the fade to the floating bar's measured bounds, including
@@ -561,6 +563,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             ) {
                 BottomNavFade(modifier = Modifier, height = navHeight)
             }
+            EntranceScope {
             AnimatedVisibility(
                 visible = !imeVisible,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -569,6 +572,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             ) {
                 Box(
                     modifier = Modifier
+                        .cardEntrance(2)
                         .onSizeChanged { if (it.height > 0) navHeightPx = it.height }
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -579,6 +583,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                         editing = false
                         perAppPickerOpen = false
                     }
+                }
                 }
             }
         }

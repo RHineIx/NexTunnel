@@ -1,6 +1,7 @@
 package app.nextunnel.ui
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,23 +10,13 @@ import android.os.Build
 import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,105 +31,249 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import app.nextunnel.R
 import app.nextunnel.data.Settings
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToInt
 
-/**
- * Simple splash, then a one-time permissions page on first launch.
- * Deliberately plain, in the app's own style: icon, name, done.
- */
 /** Settings can replay the splash + permissions flow. */
 object SplashReplay {
     var trigger by mutableIntStateOf(0)
 }
 
+private const val SplashHoldMillis = 850L
+private const val TitleTravelMillis = 820
+private const val RevealMillis = TitleTravelMillis
+private const val SplashScale = 42f / 24f
+
+/** Only the active startup overlay may claim the Home title's position. */
+internal class StartupTitleState {
+    var target by mutableStateOf<Offset?>(null)
+}
+
+internal val LocalStartupTitle = compositionLocalOf<StartupTitleState?> { null }
+
+/** The overlay and Home use identical text metrics and brand styling. */
+@Composable
+internal fun NexBrandTitle(
+    modifier: Modifier = Modifier,
+    progress: Float = 1f,
+) {
+    val primary = NexColors.TextPrimary
+    val mint = NexColors.Teal
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = lerp(mint, primary, progress))) { append("Ne") }
+            withStyle(SpanStyle(color = lerp(mint, NexColors.BrandMint, progress))) { append("x") }
+            append("Tunnel")
+        },
+        modifier = modifier,
+        fontSize = 24.sp,
+        fontWeight = FontWeight.Bold,
+        fontFamily = NexFont,
+        color = primary,
+    )
+}
+
+@Composable
+internal fun HomeBrandTitle() {
+    val startup = LocalStartupTitle.current
+    NexBrandTitle(
+        modifier = if (startup == null) Modifier else Modifier
+            .onGloballyPositioned { startup.target = it.positionInRoot() }
+            .alpha(0f)
+            .clearAndSetSemantics {},
+    )
+}
+
 @Composable
 fun SplashGate(content: @Composable () -> Unit) {
-    val context = LocalContext.current
-    var stage by remember { mutableIntStateOf(0) } // 0 splash, 1 permissions, 2 app
-    LaunchedEffect(SplashReplay.trigger) {
-        stage = 0
-        delay(900)
-        stage = if (SplashReplay.trigger > 0 ||
-            !Settings.getBool(context, "onboardingDone", false)
-        ) 1 else 2
+    val trigger = SplashReplay.trigger
+    key(trigger) {
+        SplashSequence(replay = trigger > 0, content = content)
     }
-    AnimatedContent(
-        targetState = stage,
-        transitionSpec = {
-            fadeIn(tween(420)).togetherWith(fadeOut(tween(320)))
-        },
-        label = "splashStages",
-    ) { current ->
-        when (current) {
-            0 -> SplashScreen()
-            1 -> PermissionsScreen {
-                Settings.putBool(context, "onboardingDone", true)
-                stage = 2
+}
+
+@Composable
+private fun SplashSequence(replay: Boolean, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val startup = remember { StartupTitleState() }
+    var stage by remember { mutableIntStateOf(0) } // splash, permissions, app
+    var overlayVisible by remember { mutableStateOf(true) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    val travel = remember { Animatable(0f) }
+    val reveal = remember { Animatable(0f) }
+
+    // Match the persisted app theme before Home is composed. Once Home is
+    // active, its existing theme and system-bar handling own these values.
+    val themeMode = remember {
+        runCatching { ThemeMode.valueOf(Settings.getString(context, "themeMode", "System")) }
+            .getOrDefault(ThemeMode.System)
+    }
+    val dynamicColors = remember { Settings.getBool(context, "dynamicColors", true) }
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (themeMode) {
+        ThemeMode.System -> systemDark
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
+    if (stage != 2) {
+        remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
+        val view = LocalView.current
+        SideEffect {
+            val window = (view.context as? android.app.Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
             }
-            else -> content()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val needsPermissions = replay || !Settings.getBool(context, "onboardingDone", false)
+        val animationsEnabled = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()
+        if (!animationsEnabled) {
+            stage = if (needsPermissions) 1 else 2
+            overlayVisible = false
+            return@LaunchedEffect
+        }
+
+        // Keep the splash visible for the hold, then compose the real destination
+        // under its opaque cover. The Home header reports its actual position.
+        delay(SplashHoldMillis)
+        stage = if (needsPermissions) 1 else 2
+        val target = if (needsPermissions) null else withTimeoutOrNull(1500L) {
+            snapshotFlow { startup.target }.filterNotNull().first()
+        }
+        if (target != null) {
+            coroutineScope {
+                launch {
+                    reveal.animateTo(1f, tween(RevealMillis, easing = NexMotionEasing))
+                }
+                travel.animateTo(1f, tween(TitleTravelMillis, easing = NexMotionEasing))
+            }
+        } else {
+            // First launch/replay retains the permissions gate. If Home cannot
+            // report a title, fade through instead of blocking the application.
+            reveal.animateTo(1f, tween(320, easing = NexMotionEasing))
+        }
+        overlayVisible = false
+    }
+
+    Box(
+        Modifier.fillMaxSize().onGloballyPositioned { rootOrigin = it.positionInRoot() },
+    ) {
+        if (stage != 0) {
+            Box(
+                Modifier.fillMaxSize().then(
+                    if (overlayVisible) Modifier.clearAndSetSemantics {} else Modifier,
+                ),
+            ) {
+                if (stage == 1) {
+                    PermissionsScreen {
+                        Settings.putBool(context, "onboardingDone", true)
+                        stage = 2
+                    }
+                } else {
+                    CompositionLocalProvider(
+                        LocalStartupTitle provides if (overlayVisible) startup else null,
+                        content = content,
+                    )
+                }
+            }
+        }
+        if (overlayVisible) {
+            NexTunnelTheme(dark = dark) {
+                StartupOverlay(
+                    progress = travel.value,
+                    reveal = reveal.value,
+                    target = if (stage == 2) startup.target?.minus(rootOrigin) else null,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun SplashScreen() {
-    var started by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { started = true }
-    val alpha by animateFloatAsState(
-        targetValue = if (started) 1f else 0f,
-        animationSpec = tween(350),
-        label = "splashFade",
-    )
-    Box(
-        Modifier.fillMaxSize().background(NexColors.Background),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            Modifier.alpha(alpha)
-                .offset(y = (10f * (1f - alpha)).dp)
-                .graphicsLayer {
-                    val scale = 0.97f + 0.03f * alpha
-                    scaleX = scale
-                    scaleY = scale
-                },
-        ) {
-            Text(
-                "Nex",
-                color = NexColors.Teal,
-                fontSize = 42.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = NexFont,
-            )
-            Text(
-                "Tunnel",
-                color = NexColors.TextPrimary,
-                fontSize = 42.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = NexFont,
-            )
+private fun StartupOverlay(progress: Float, reveal: Float, target: Offset?) {
+    // Use the measured 24sp Home wordmark as the single moving layer.
+    // Scaling its layer keeps the destination typography and position exact.
+    Layout(
+        content = { NexBrandTitle(progress = progress) },
+        modifier = Modifier.fillMaxSize()
+            .background(NexColors.Background.copy(alpha = 1f - reveal))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                }
+            },
+    ) { measurables, constraints ->
+        val title = measurables.single().measure(
+            constraints.copy(minWidth = 0, minHeight = 0),
+        )
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val initialScale = minOf(
+            SplashScale,
+            width.toFloat() / title.width.coerceAtLeast(1),
+            height.toFloat() / title.height.coerceAtLeast(1),
+        )
+        val startX = (width - title.width * initialScale) / 2f
+        val startY = (height - title.height * initialScale) / 2f
+        val destination = target ?: Offset(startX, startY)
+        val x = startX + (destination.x - startX) * progress
+        val y = startY + (destination.y - startY) * progress
+        val scale = initialScale + (1f - initialScale) * progress
+        layout(width, height) {
+            title.placeWithLayer(x.roundToInt(), y.roundToInt()) {
+                transformOrigin = TransformOrigin(0f, 0f)
+                scaleX = scale
+                scaleY = scale
+                alpha = if (target == null) 1f - reveal else 1f
+            }
         }
     }
 }

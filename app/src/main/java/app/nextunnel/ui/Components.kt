@@ -272,11 +272,16 @@ internal fun ImportAction(
 
 @Composable
 fun PrimaryButton(@DrawableRes icon: Int, text: String, onClick: () -> Unit) {
+    PrimaryButton(icon, text, Modifier, onClick)
+}
+
+@Composable
+fun PrimaryButton(@DrawableRes icon: Int, text: String, modifier: Modifier, onClick: () -> Unit) {
     val press = remember { MutableInteractionSource() }
     Button(
         onClick = onClick,
         interactionSource = press,
-        modifier = Modifier.fillMaxWidth().height(54.dp).pressFeedback(press),
+        modifier = modifier.fillMaxWidth().height(54.dp).pressFeedback(press),
         shape = RoundedCornerShape(20.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = NexColors.Accent, contentColor = NexColors.OnAccent,
