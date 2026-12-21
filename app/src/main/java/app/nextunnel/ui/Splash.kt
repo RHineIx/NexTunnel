@@ -82,7 +82,7 @@ object SplashReplay {
 }
 
 private const val SplashHoldMillis = 850L
-private const val TitleTravelMillis = 820
+private const val TitleTravelMillis = 740
 private const val RevealMillis = TitleTravelMillis
 private const val SplashScale = 42f / 24f
 

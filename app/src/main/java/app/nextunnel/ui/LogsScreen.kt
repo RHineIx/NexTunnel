@@ -212,6 +212,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
             modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
                 .padding(horizontal = 18.dp),
         ) {
+            RegisterPageHeader {
             CompactScreenTitle(
                 title = "Proxy logs",
                 sideWidth = 96.dp,
@@ -243,6 +244,8 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     }
                 },
             )
+            }
+            Spacer(Modifier.height(CompactHeaderHeight))
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.cardEntrance(0), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {

@@ -23,6 +23,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +48,55 @@ import dev.chrisbanes.haze.hazeEffect
 
 internal val LocalBottomNavClearance = compositionLocalOf { 112.dp }
 internal val LocalPageActive = compositionLocalOf { true }
+
+internal class HeaderHostState {
+    var entry by mutableStateOf<HeaderEntry?>(null)
+    var heightPx by mutableStateOf(0)
+}
+
+internal class HeaderEntry(val content: @Composable ColumnScope.() -> Unit)
+
+internal val LocalHeaderHost = compositionLocalOf<HeaderHostState?> { null }
+
+/** Register only the active page; the stable host owns the glass and title. */
+@Composable
+internal fun RegisterPageHeader(header: @Composable ColumnScope.() -> Unit) {
+    val host = LocalHeaderHost.current ?: return
+    val active = LocalPageActive.current
+    val latest = rememberUpdatedState(header)
+    val entry = remember { HeaderEntry { latest.value.invoke(this) } }
+    DisposableEffect(host, active, entry) {
+        if (active) host.entry = entry
+        onDispose { if (host.entry === entry) host.entry = null }
+    }
+}
+
+@Composable
+internal fun PersistentHeader(host: HeaderHostState, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val height = if (host.heightPx > 0) with(density) { host.heightPx.toDp() }
+        else statusInset + CompactHeaderHeight
+    Box(modifier.fillMaxWidth()) {
+        HeaderBackdrop(Modifier.align(Alignment.TopCenter), height + HeaderOverscan)
+        // Keep a single title layer, so outgoing controls cannot receive taps.
+        Column(
+            Modifier.fillMaxWidth()
+                .onSizeChanged { host.heightPx = it.height }
+                .statusBarsPadding().padding(horizontal = 18.dp),
+        ) {
+            val entry = host.entry
+            val opacity = androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (entry == null) 0f else 1f,
+                animationSpec = tween(140, easing = NexMotionEasing), label = "headerAlpha",
+            )
+            Column(Modifier.fillMaxWidth().heightIn(min = CompactHeaderHeight)
+                .graphicsLayer { alpha = opacity.value }) {
+                entry?.content?.invoke(this)
+            }
+        }
+    }
+}
 
 private val GlassEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 private val HeaderMaskFade = 32.dp
@@ -69,9 +121,12 @@ internal fun GlassScrollPage(
     val density = LocalDensity.current
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navClearance = LocalBottomNavClearance.current
+    val host = LocalHeaderHost.current
+    RegisterPageHeader(header)
     var headerHeightPx by remember { mutableStateOf(0) }
-    val headerHeight = if (headerHeightPx > 0) {
-        with(density) { headerHeightPx.toDp() }
+    val measuredHeight = host?.heightPx ?: headerHeightPx
+    val headerHeight = if (measuredHeight > 0) {
+        with(density) { measuredHeight.toDp() }
     } else {
         statusInset + CompactHeaderHeight
     }
@@ -93,13 +148,13 @@ internal fun GlassScrollPage(
             Spacer(Modifier.height(backdropHeight + HeaderContentGap))
             content()
         }
-        if (active) {
+        if (host == null && active) {
             HeaderBackdrop(
                 modifier = Modifier.align(Alignment.TopCenter),
                 height = backdropHeight,
             )
         }
-        Column(
+        if (host == null) Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
