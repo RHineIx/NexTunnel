@@ -216,12 +216,21 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "0.0.0"
     }
-    LaunchedEffect(Unit) {
-        if (Settings.getBool(context, "autoUpdateCheck", true)) {
-            updateInfo = withContext(Dispatchers.IO) {
-                runCatching { UpdateManager.check(context, currentVersion) }.getOrNull()
-            }
+    // Automatic update check: once on open, and again when the tunnel
+    // connects (the first attempt often runs before the tunnel is up and
+    // fails silently on networks that block GitHub directly). Throttled so
+    // reconnects do not spam the API.
+    var lastAutoCheck by remember { mutableStateOf(0L) }
+    LaunchedEffect(connected) {
+        if (!Settings.getBool(context, "autoUpdateCheck", true)) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (now - lastAutoCheck < 10 * 60 * 1000L && lastAutoCheck != 0L) return@LaunchedEffect
+        lastAutoCheck = now
+        val result = withContext(Dispatchers.IO) {
+            runCatching { UpdateManager.check(context, currentVersion) }
         }
+        result.onSuccess { if (it != null) updateInfo = it }
+            .onFailure { lastAutoCheck = 0L } // allow retry on next connect
     }
     val persistScope = rememberCoroutineScope()
     var persistJob by remember { mutableStateOf<Job?>(null) }
