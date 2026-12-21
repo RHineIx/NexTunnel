@@ -189,6 +189,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
         modifier = Modifier.fillMaxSize().hazeContent().statusBarsPadding()
             .padding(horizontal = 18.dp),
     ) {
+        RegisterPageHeader {
         CompactScreenTitle(
             title = "Select apps",
             sideWidth = 48.dp,
@@ -198,6 +199,8 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                 }
             },
         )
+        }
+        Spacer(Modifier.height(CompactHeaderHeight))
         Spacer(Modifier.height(10.dp))
         Text(
             "${selected.size} selected · applied on next connect",

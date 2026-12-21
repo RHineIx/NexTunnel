@@ -172,7 +172,7 @@ val LocalHazeState = androidx.compose.runtime.compositionLocalOf<HazeState?> { n
 @Composable
 fun Modifier.hazeContent(): Modifier {
     val state = LocalHazeState.current
-    return if (state != null) this.hazeSource(state) else this
+    return if (state != null && LocalPageActive.current) this.hazeSource(state) else this
 }
 
 internal enum class Tab(val label: String, @DrawableRes val icon: Int) {
@@ -420,6 +420,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
     // never changes. Outgoing headers are hidden via LocalPageActive.
     val hazeState = rememberHazeState()
     val activeScreen = screen
+    val headerHost = remember { HeaderHostState() }
     // Hierarchical back: dismiss input first, then leave the topmost
     // screen back to where it was opened from (editor -> its tab,
     // per-app picker -> Settings), then any tab -> Home. Home exits.
@@ -441,6 +442,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
           LocalHazeState provides hazeState,
           LocalBottomNavClearance provides (if (imeVisible) 16.dp else navHeight + 16.dp),
           LocalInputFocus provides inputFocus,
+          LocalHeaderHost provides headerHost,
       ) {
         Box(
             modifier = Modifier
@@ -553,6 +555,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                     }
                 }
             }
+            PersistentHeader(headerHost, Modifier.align(Alignment.TopCenter))
             // Match the fade to the floating bar's measured bounds, including
             // the system inset. The fade is separate from its rounded surface.
             AnimatedVisibility(
