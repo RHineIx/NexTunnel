@@ -58,6 +58,7 @@ object NexFile {
         val key = ByteArray(32)
         for (i in 0 until 8) {
             val share = nativeShare(i, certHash)
+            require(share.size == 32) { "invalid key share" }
             for (j in 0 until 32) key[j] = (key[j].toInt() xor share[j].toInt()).toByte()
             share.fill(0)
         }
@@ -148,6 +149,7 @@ object NexFile {
             .put("name", config.name)
             .put("locked", locked)
             .put("expiresAt", expiresAt)
+            .put("issuedAt", System.currentTimeMillis())
             .toString().toByteArray(Charsets.UTF_8)
         val payload = gzip(
             compact(ConfigStore.toJson(config.copy(locked = locked, expiresAt = expiresAt)))
@@ -160,11 +162,26 @@ object NexFile {
             header + nonce + ct
     }
 
+    /** Header sanity: exact format/key, sane expiry and issue time.
+     *  The header is GCM AAD, so these values cannot be forged without
+     *  breaking decryption; this rejects nonsense even before that. */
+    private fun validHeader(h: JSONObject): Boolean {
+        if (h.optInt("v", 0) != 2) return false
+        if (h.optString("keyId", "") != "k2") return false
+        val expiresAt = h.optLong("expiresAt", 0L)
+        if (expiresAt < 0) return false
+        val issuedAt = h.optLong("issuedAt", 0L)
+        if (issuedAt < 0) return false
+        if (expiresAt > 0 && issuedAt > 0 && issuedAt > expiresAt) return false
+        return true
+    }
+
     fun importAll(bytes: ByteArray): List<TunnelConfig> {
         val single = import(bytes)
         if (single != null) return listOf(single)
         return runCatching {
             val headerLen = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+            require(headerLen in 2..4096 && bytes.size > 6 + headerLen + 12 + 16) { "bad .nex layout" }
             val header = bytes.copyOfRange(6, 6 + headerLen)
             val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
             val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
@@ -172,7 +189,7 @@ object NexFile {
                 String(gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct)), Charsets.UTF_8),
             )
             val h = JSONObject(String(header, Charsets.UTF_8))
-            if (h.optInt("v", 0) != 2) return emptyList()
+            if (!validHeader(h)) return emptyList()
             (0 until arr.length()).map { i ->
                 // Header protection applies to every config in the file,
                 // exactly as in single import; payload values can only
@@ -208,11 +225,12 @@ object NexFile {
     fun import(bytes: ByteArray): TunnelConfig? = runCatching {
         if (!isNexFile(bytes)) return null
         val headerLen = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+        require(headerLen in 2..4096 && bytes.size > 6 + headerLen + 12 + 16) { "bad .nex layout" }
         val header = bytes.copyOfRange(6, 6 + headerLen)
         val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
         val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
         val h = JSONObject(String(header, Charsets.UTF_8))
-        if (h.optInt("v", 0) != 2) return null
+        if (!validHeader(h)) return null
         val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
         val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)))
         cfg.copy(

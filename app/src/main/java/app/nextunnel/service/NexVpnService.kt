@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import app.nextunnel.MainActivity
 import app.nextunnel.R
 import app.nextunnel.data.ConfigStore
+import app.nextunnel.data.SecureTime
 import app.nextunnel.data.Settings
 import app.nextunnel.engine.EngineManager
 import app.nextunnel.engine.TunnelState
@@ -30,20 +31,10 @@ class NexVpnService : VpnService() {
     @Volatile private var reconnectAttempts = 0
     @Volatile private var activeExpiresAt = 0L
 
-    /**
-     * Wall clock guarded against rollback: the largest time ever seen
-     * is persisted, so turning the device clock back cannot extend an
-     * expired config. Small tolerance for legitimate clock corrections.
-     */
-    private fun effectiveNow(): Long {
-        val stored = Settings.getLong(this, "maxSeenTime", 0L)
-        val now = maxOf(System.currentTimeMillis(), stored - 5 * 60_000L)
-        if (now > stored) Settings.putLong(this, "maxSeenTime", now)
-        return now
-    }
-
+    // Expiry uses the rollback-guarded clock (see SecureTime): turning
+    // the device clock back cannot extend an expired config.
     private fun isExpired(expiresAt: Long): Boolean =
-        expiresAt > 0 && effectiveNow() > expiresAt
+        SecureTime.isExpired(this, expiresAt)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {

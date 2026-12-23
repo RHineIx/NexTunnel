@@ -350,18 +350,20 @@ internal fun HomeScreen(
                             )
                         }
                     }
-                    Text(
-                        when { selected.locked -> "Locked"; selected.expired -> "Expired"; else -> "${selected.endpoint} · ${selected.detail}" },
-                        fontSize = 12.5.sp, color = NexColors.TextSecondary,
-                    )
+                    if (selected.locked || selected.expiresAt > 0) {
+                        ExpirySubtitle(selected.locked, selected.expiresAt)
+                    } else {
+                        Text(
+                            "${selected.endpoint} · ${selected.detail}",
+                            fontSize = 12.5.sp, color = NexColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                if (Settings.getBool(context, "pingEnabled", true)) Text(
-                    if (selected.pingMs > 0) "${selected.pingMs} ms" else "",
+                if (Settings.getBool(context, "pingEnabled", true) && selected.pingMs > 0) Text(
+                    "${selected.pingMs} ms",
                     fontSize = 13.sp, fontWeight = FontWeight.Bold, color = NexColors.Teal,
-                )
-                Icon(
-                    painterResource(R.drawable.ic_tabler_chevron_right), null,
-                    tint = NexColors.TextSecondary, modifier = Modifier.size(20.dp),
                 )
             }
         } else {

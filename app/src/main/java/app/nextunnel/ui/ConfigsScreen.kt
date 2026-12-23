@@ -534,19 +534,19 @@ internal fun ConfigsScreen(
                                 )
                             }
                         }
-                        Text(
-                            when {
-                                config.expired -> "Expired"
-                                config.locked && config.expiresAt > 0 ->
-                                    "Locked · expires " + java.text.SimpleDateFormat(
-                                        "yyyy-MM-dd", java.util.Locale.US,
-                                    ).format(java.util.Date(config.expiresAt))
-                                config.locked -> "Locked"
-                                else -> "${config.endpoint} · ${config.detail}"
-                            },
-                            fontSize = 12.sp,
-                            color = if (config.expired) NexColors.Amber else NexColors.TextSecondary,
-                        )
+                        if (config.locked || config.expiresAt > 0) {
+                            ExpirySubtitle(
+                                config.locked, config.expiresAt,
+                                showDateTime = true, fontSize = 12.sp,
+                            )
+                        } else {
+                            Text(
+                                "${config.endpoint} · ${config.detail}",
+                                fontSize = 12.sp, color = NexColors.TextSecondary,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         if (Settings.getBool(context, "pingEnabled", true)) Text(

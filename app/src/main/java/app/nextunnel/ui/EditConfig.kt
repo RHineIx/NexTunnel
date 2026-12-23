@@ -212,13 +212,31 @@ fun EditConfigScreen(
     }
 
     var nexLocked by draftState(initial?.id ?: -1L, "nexLocked", false)
-    var nexExpiry by draftState(initial?.id ?: -1L, "nexExpiry", "") // yyyy-MM-dd, blank = never
+    // Expiry: a duration from the moment of export (minutes/hours/days),
+    // or an absolute date+time. Duration wins when set; both 0 = never.
+    var nexDurationMin by draftState(initial?.id ?: -1L, "nexDurationMin", 0L)
+    var nexExpiryMs by draftState(initial?.id ?: -1L, "nexExpiryMs", 0L)
     var showDatePicker by draftState(initial?.id ?: -1L, "showDatePicker", false)
-    fun nexExpiresAt(): Long = runCatching {
-        if (nexExpiry.isBlank()) 0L
-        else java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            .parse(nexExpiry.trim())!!.time + 86_399_999L
-    }.getOrDefault(0L)
+    var showTimePicker by draftState(initial?.id ?: -1L, "showTimePicker", false)
+    var pendingDateMs by draftState(initial?.id ?: -1L, "pendingDateMs", 0L)
+    fun nexExpiresAt(): Long = when {
+        nexDurationMin > 0 -> System.currentTimeMillis() + nexDurationMin * 60_000L
+        else -> nexExpiryMs
+    }
+    fun nexExpiryLabel(): String = when {
+        nexDurationMin > 0 -> "Expires " + when {
+            nexDurationMin < 60 -> "${nexDurationMin} min after export"
+            nexDurationMin % 1440L == 0L -> "${nexDurationMin / 1440} day(s) after export"
+            nexDurationMin % 60L == 0L -> "${nexDurationMin / 60} hour(s) after export"
+            else -> "${nexDurationMin / 60}h ${nexDurationMin % 60}m after export"
+        }
+        nexExpiryMs > 0 -> "Expires " + java.text.SimpleDateFormat(
+            "yyyy-MM-dd HH:mm", java.util.Locale.US,
+        ).format(java.util.Date(nexExpiryMs)) +
+            if (nexExpiryMs > System.currentTimeMillis())
+                " · in " + remainingLabel(nexExpiryMs) else " · already passed"
+        else -> "Never expires"
+    }
     val exportNexLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
@@ -236,8 +254,8 @@ fun EditConfigScreen(
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     dateState.selectedDateMillis?.let { ms ->
-                        nexExpiry = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-                            .format(java.util.Date(ms))
+                        pendingDateMs = ms
+                        showTimePicker = true
                     }
                     showDatePicker = false
                 }) { Text("OK", color = NexColors.AccentSoft) }
@@ -248,6 +266,39 @@ fun EditConfigScreen(
                 }
             },
         ) { androidx.compose.material3.DatePicker(state = dateState) }
+    }
+    if (showTimePicker) {
+        val timeState = androidx.compose.material3.rememberTimePickerState(is24Hour = true)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    // DatePicker millis are UTC midnight; rebuild the
+                    // chosen calendar date at the chosen local time.
+                    val utc = java.util.Calendar.getInstance(
+                        java.util.TimeZone.getTimeZone("UTC"),
+                    ).apply { timeInMillis = pendingDateMs }
+                    val local = java.util.Calendar.getInstance().apply {
+                        set(
+                            utc.get(java.util.Calendar.YEAR),
+                            utc.get(java.util.Calendar.MONTH),
+                            utc.get(java.util.Calendar.DAY_OF_MONTH),
+                            timeState.hour, timeState.minute, 0,
+                        )
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }
+                    nexExpiryMs = local.timeInMillis
+                    nexDurationMin = 0L
+                    showTimePicker = false
+                }) { Text("OK", color = NexColors.AccentSoft) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showTimePicker = false }) {
+                    Text("Cancel", color = NexColors.TextSecondary)
+                }
+            },
+            text = { androidx.compose.material3.TimePicker(state = timeState) },
+        )
     }
 
     GlassScrollPage(
@@ -450,18 +501,64 @@ fun EditConfigScreen(
                 )
                 Spacer(Modifier.size(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Expiry date", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Expiry", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (nexExpiry.isBlank()) "Never expires" else "Expires $nexExpiry",
+                        nexExpiryLabel(),
                         fontSize = 12.sp, color = NexColors.TextSecondary,
                     )
                 }
-                NexSwitch(nexExpiry.isNotBlank()) { on ->
-                    if (on) showDatePicker = true else nexExpiry = ""
+                NexSwitch(nexDurationMin > 0 || nexExpiryMs > 0) { on ->
+                    if (on) nexDurationMin = 60L
+                    else { nexDurationMin = 0L; nexExpiryMs = 0L }
                 }
             }
-            if (nexExpiry.isNotBlank()) {
+            if (nexDurationMin > 0 || nexExpiryMs > 0) {
                 Spacer(Modifier.height(12.dp))
+                val durations = listOf(
+                    "15m" to 15L, "30m" to 30L, "1h" to 60L, "3h" to 180L,
+                    "6h" to 360L, "12h" to 720L, "1d" to 1440L, "7d" to 10080L,
+                    "30d" to 43200L,
+                )
+                // Segmented bar: presets in one strip, split over two rows.
+                durations.chunked(5).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(NexColors.SurfaceVariant)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        rowItems.forEach { (label, mins) ->
+                            val selectedSeg = nexDurationMin == mins
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selectedSeg) NexColors.Accent
+                                        else Color.Transparent,
+                                    )
+                                    .motionClickable {
+                                        nexDurationMin = mins
+                                        nexExpiryMs = 0L
+                                    }
+                                    .padding(vertical = 11.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    label, fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selectedSeg) NexColors.OnAccent
+                                    else NexColors.TextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        repeat(5 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -471,10 +568,22 @@ fun EditConfigScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        nexExpiry, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (nexExpiryMs > 0) java.text.SimpleDateFormat(
+                                "yyyy-MM-dd HH:mm", java.util.Locale.US,
+                            ).format(java.util.Date(nexExpiryMs)) else "Custom date & time",
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        if (nexExpiryMs > 0) Text(
+                            if (nexExpiryMs > System.currentTimeMillis())
+                                "in " + remainingLabel(nexExpiryMs)
+                            else "already passed",
+                            fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = if (nexExpiryMs > System.currentTimeMillis())
+                                NexColors.Teal else NexColors.Amber,
+                        )
+                    }
                     Text("Change", fontSize = 13.sp, color = NexColors.AccentSoft)
                 }
             }

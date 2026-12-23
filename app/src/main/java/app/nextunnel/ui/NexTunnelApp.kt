@@ -134,6 +134,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import app.nextunnel.R
 import app.nextunnel.data.ConfigStore
+import app.nextunnel.data.SecureTime
 import app.nextunnel.data.Settings
 import app.nextunnel.engine.EngineManager
 import app.nextunnel.engine.LinkParser
@@ -350,10 +351,10 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         Settings.putLong(context, "selectedId", config.id)
         // Switching config while connected restarts the tunnel on the new
         // config automatically, no manual reconnect needed.
-        if (changed && (connected || connecting) && config.expired) {
+        if (changed && (connected || connecting) && SecureTime.isExpired(context, config.expiresAt)) {
             NexVpnService.stop(context)
         }
-        if (changed && (connected || connecting) && !config.expired) {
+        if (changed && (connected || connecting) && !SecureTime.isExpired(context, config.expiresAt)) {
             TunnelState.log("INFO", "Switching to ${config.name}, reconnecting…")
             NexVpnService.stop(context)
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -380,7 +381,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             tab = Tab.Configs
             return
         }
-        if (selected.expired) {
+        if (SecureTime.isExpired(context, selected.expiresAt)) {
             TunnelState.log("ERROR", "Config expired: ${selected.name}")
             return
         }

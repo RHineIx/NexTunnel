@@ -90,6 +90,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
@@ -390,4 +391,69 @@ internal fun protocolIcon(protocol: Protocol): Pair<Int, Color> = when (protocol
     Protocol.SHADOWSOCKS -> R.drawable.ic_tabler_shield_lock to NexColors.Amber
     Protocol.SSH -> R.drawable.ic_tabler_terminal_2 to NexColors.Amber
     Protocol.SSH_DNSTT -> R.drawable.ic_tabler_antenna to NexColors.Sky
+}
+
+/** Remaining-time label, e.g. "2h 47m", "3d 5h", "12m", "45s". */
+internal fun remainingLabel(expiresAt: Long, now: Long = System.currentTimeMillis()): String {
+    val leftMs = expiresAt - now
+    if (leftMs <= 0) return "Expired"
+    val totalMin = leftMs / 60_000L
+    val d = totalMin / 1440; val h = (totalMin % 1440) / 60; val m = totalMin % 60
+    return when {
+        d > 0 -> "${d}d ${h}h"
+        h > 0 -> "${h}h ${m}m"
+        m > 0 -> "${m}m"
+        else -> "${leftMs / 1000}s"
+    }
+}
+
+/**
+ * Inline expiry for card subtitles: "Locked · 29m left" with the
+ * countdown coloured (teal, amber under an hour, red expired), ticking
+ * every second under 5 minutes and every 15s otherwise. When
+ * [showDateTime] is set the full expiry moment follows:
+ * "Locked · 29m left · expires 2026-12-23 14:53".
+ */
+@Composable
+internal fun ExpirySubtitle(
+    locked: Boolean,
+    expiresAt: Long,
+    showDateTime: Boolean = false,
+    fontSize: androidx.compose.ui.unit.TextUnit = 12.5.sp,
+) {
+    var now by remember(expiresAt) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(expiresAt) {
+        while (expiresAt > 0) {
+            now = System.currentTimeMillis()
+            val left = expiresAt - now
+            if (left <= 0) break
+            delay(if (left < 5 * 60_000L) 1_000L else 15_000L)
+        }
+    }
+    val left = expiresAt - now
+    val color = when {
+        expiresAt > 0 && left <= 0 -> Color(0xFFF87171)
+        left < 60 * 60_000L -> NexColors.Amber
+        else -> NexColors.Teal
+    }
+    Text(
+        buildAnnotatedString {
+            if (locked) append("Locked")
+            if (expiresAt > 0) {
+                if (locked) append(" · ")
+                pushStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold))
+                append(if (left > 0) remainingLabel(expiresAt, now) + " left" else "Expired")
+                pop()
+                if (showDateTime) {
+                    append(" · expires ")
+                    append(
+                        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                            .format(java.util.Date(expiresAt)),
+                    )
+                }
+            }
+        },
+        fontSize = fontSize, color = NexColors.TextSecondary,
+        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+    )
 }
