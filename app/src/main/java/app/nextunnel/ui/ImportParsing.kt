@@ -186,9 +186,12 @@ internal fun parseImportText(text: String): List<TunnelConfig> {
 internal fun parseImportJson(text: String): List<TunnelConfig>? = runCatching {
     val configs = mutableListOf<TunnelConfig>()
     fun addObject(o: org.json.JSONObject) {
-        when {
-            o.has("outbounds") -> xrayJsonToConfig(o)?.let { configs.add(it) }
-            o.has("server") -> configs.add(ConfigStore.fromJson(o))
+        // Per-object: one rejected config must not sink the whole import.
+        runCatching {
+            when {
+                o.has("outbounds") -> xrayJsonToConfig(o)?.let { configs.add(it) }
+                o.has("server") -> configs.add(ConfigStore.fromJson(o, strictSecurity = true))
+            }
         }
     }
     if (text.startsWith("[")) {
@@ -216,10 +219,13 @@ internal fun xrayJsonToConfig(root: org.json.JSONObject): TunnelConfig? {
         }
         val settings = ob.optJSONObject("settings") ?: continue
         val stream = ob.optJSONObject("streamSettings") ?: org.json.JSONObject()
+        // Never silently downgrade an unrecognized security value to none
+        // (mirrors LinkParser): reject this outbound instead.
         val security = when (stream.optString("security").lowercase()) {
+            "", "none" -> Security.NONE
             "tls" -> Security.TLS
             "reality" -> Security.REALITY
-            else -> Security.NONE
+            else -> continue
         }
         val tls = stream.optJSONObject("tlsSettings") ?: org.json.JSONObject()
         val reality = stream.optJSONObject("realitySettings") ?: org.json.JSONObject()

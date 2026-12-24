@@ -597,13 +597,13 @@ fun EditConfigScreen(
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
-                    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
                     SecondaryButton(R.drawable.ic_tabler_link, "Copy link") {
                         error = validate()
                         if (error.isBlank()) {
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(
+                            copySensitiveLink(
+                                context,
                                 app.nextunnel.engine.NexFile.toLink(build(), nexLocked, nexExpiresAt()),
-                            ))
+                            )
                         }
                     }
                 }

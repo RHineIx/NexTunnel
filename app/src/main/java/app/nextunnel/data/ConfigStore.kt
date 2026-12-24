@@ -134,13 +134,26 @@ object ConfigStore {
         put("muxEnabled", c.muxEnabled); put("bufferSize", c.bufferSize); put("injectPort", c.injectPort)
     }
 
-    fun fromJson(o: JSONObject): TunnelConfig = TunnelConfig(
+    private fun parseSecurity(raw: String, strict: Boolean): Security =
+        runCatching { Security.valueOf(raw) }.getOrElse {
+            if (strict) throw IllegalArgumentException("Unknown security: $raw")
+            android.util.Log.w("NexTunnel", "Unknown stored security '$raw', treating as NONE")
+            Security.NONE
+        }
+
+    /**
+     * [strictSecurity] for import paths: an unknown security value is
+     * rejected (throws) instead of silently downgrading to NONE. Own-store
+     * loads stay lenient so one bad value cannot brick saved configs, but
+     * the downgrade is logged.
+     */
+    fun fromJson(o: JSONObject, strictSecurity: Boolean = false): TunnelConfig = TunnelConfig(
         id = o.optLong("id", System.currentTimeMillis()),
         name = o.optString("name", "Untitled"),
         server = o.optString("server"),
         port = o.optInt("port", 443),
         protocol = runCatching { Protocol.valueOf(o.optString("protocol", "VLESS")) }.getOrDefault(Protocol.VLESS),
-        security = runCatching { Security.valueOf(o.optString("security", "NONE")) }.getOrDefault(Security.NONE),
+        security = parseSecurity(o.optString("security", "NONE"), strictSecurity),
         detail = o.optString("detail"),
         pingMs = o.optInt("pingMs"),
         uuid = o.optString("uuid"), password = o.optString("password"),

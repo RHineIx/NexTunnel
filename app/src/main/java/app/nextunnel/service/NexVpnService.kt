@@ -30,6 +30,13 @@ class NexVpnService : VpnService() {
     // engine keeps crashing seconds after each restart).
     @Volatile private var reconnectAttempts = 0
     @Volatile private var activeExpiresAt = 0L
+    // Startup generation: bumped on every start request and every stop,
+    // so a startTunnel thread that was overtaken by Disconnect/revoke
+    // (or a newer start) aborts instead of resurrecting an unmonitored
+    // tunnel the user explicitly stopped.
+    @Volatile private var startGeneration = 0
+    @Volatile private var activeStartGen = 0
+    private val startLock = Any()
 
     // Expiry uses the rollback-guarded clock (see SecureTime): turning
     // the device clock back cannot extend an expired config.
@@ -53,11 +60,12 @@ class NexVpnService : VpnService() {
                 TunnelState.connecting.value = true
                 userStopped = false
                 reconnectAttempts = 0 // fresh user-initiated connect
+                val gen = ++startGeneration
                 // Engine startup waits for the SOCKS port: keep it off
                 // the main thread or the UI freezes (ANR).
                 Thread {
                     try {
-                        startTunnel()
+                        startTunnel(gen)
                     } catch (e: Exception) {
                         TunnelState.log("ERROR", "VPN startup failed: ${e.message}")
                         stopTunnel()
@@ -69,7 +77,34 @@ class NexVpnService : VpnService() {
         return START_STICKY
     }
 
-    private fun startTunnel() {
+    /**
+     * True when this startup was overtaken (stop/revoke/newer start):
+     * cleans up what it started and the caller must return at once.
+     * If a newer start is already in flight it owns the engines (its
+     * startEngine stopAll()s ours), so only our own TUN fd is closed.
+     */
+    private fun abortIfStale(gen: Int, pfd: ParcelFileDescriptor? = null): Boolean {
+        if (gen == startGeneration && !userStopped) return false
+        val newerStartOwnsEngines: Boolean
+        synchronized(startLock) {
+            newerStartOwnsEngines = activeStartGen != 0 && activeStartGen != gen
+            if (activeStartGen == gen) {
+                activeStartGen = 0
+                TunnelState.connecting.value = false
+            }
+            if (pfd != null && tunInterface === pfd) tunInterface = null
+        }
+        if (pfd != null) runCatching { pfd.close() }
+        if (!newerStartOwnsEngines) EngineManager.stopAll()
+        TunnelState.log("WARN", "Startup aborted (stopped during connect)")
+        return true
+    }
+
+    private fun startTunnel(gen: Int = startGeneration) {
+        synchronized(startLock) {
+            if (gen != startGeneration) return
+            activeStartGen = gen
+        }
         TunnelState.logsEnabled = Settings.getBool(this, "logsEnabled", false)
         val configs = ConfigStore.load(this)
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
@@ -93,6 +128,7 @@ class NexVpnService : VpnService() {
 
         TunnelState.connecting.value = true
         TunnelState.activeName.value = config.name
+        if (abortIfStale(gen)) return
         startForegroundNotification(config.name)
 
         // 1) Core engine with local SOCKS inbound.
@@ -101,6 +137,7 @@ class NexVpnService : VpnService() {
             stopSelf()
             return
         }
+        if (abortIfStale(gen)) return
 
         // 2) TUN interface routing all traffic into tun2socks.
         val builder = Builder()
@@ -146,11 +183,14 @@ class NexVpnService : VpnService() {
             return
         }
         tunInterface = pfd
+        if (abortIfStale(gen, pfd)) return
         if (!EngineManager.startTun2Socks(this, pfd, socksPort)) {
             stopTunnel()
             stopSelf()
             return
         }
+        if (abortIfStale(gen, pfd)) return
+        synchronized(startLock) { if (activeStartGen == gen) activeStartGen = 0 }
         TunnelState.connected.value = true
         TunnelState.connecting.value = false
         TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
@@ -173,6 +213,8 @@ class NexVpnService : VpnService() {
         val generation = ++monitorGeneration
         Thread {
             val stableSince = System.currentTimeMillis()
+            var lastProbeAt = stableSince
+            var probeFailures = 0
             while (!userStopped && generation == monitorGeneration) {
                 Thread.sleep(3000)
                 if (userStopped || generation != monitorGeneration) break
@@ -187,13 +229,40 @@ class NexVpnService : VpnService() {
                 }
                 if (reconnecting) continue
                 if (EngineManager.isEngineAlive() && EngineManager.isTunAlive()) {
-                    // A full minute of stability earns a fresh retry budget.
-                    if (System.currentTimeMillis() - stableSince >= 60_000) {
-                        reconnectAttempts = 0
+                    // Process liveness is not path health: probe the
+                    // upstream through the SOCKS inbound every ~25s.
+                    // 3 consecutive failures = dead path (carrier drop,
+                    // server gone) and fall through to the same
+                    // kill-switch / auto-reconnect handling as a
+                    // process death below.
+                    val nowMs = System.currentTimeMillis()
+                    if (TunnelState.connected.value && nowMs - lastProbeAt >= 25_000) {
+                        lastProbeAt = nowMs
+                        val socksPort = Settings.getInt(this, "localPort", 10808)
+                        if (EngineManager.probeUpstream(socksPort)) {
+                            if (probeFailures > 0) {
+                                TunnelState.log("INFO", "Upstream probe recovered")
+                            }
+                            probeFailures = 0
+                        } else {
+                            probeFailures++
+                            TunnelState.log("WARN", "Upstream probe failed ($probeFailures/3)")
+                        }
+                        if (userStopped || generation != monitorGeneration) break
                     }
-                    continue
+                    if (probeFailures < 3) {
+                        // A full minute of stability earns a fresh retry budget.
+                        if (System.currentTimeMillis() - stableSince >= 60_000 &&
+                            probeFailures == 0
+                        ) {
+                            reconnectAttempts = 0
+                        }
+                        continue
+                    }
+                    TunnelState.log("ERROR", "Upstream unreachable — restarting tunnel")
                 }
-                // A tunnel process died mid-session.
+                // A tunnel process died mid-session, or the upstream
+                // path is dead while the processes live.
                 if (Settings.getBool(this, "killSwitch", false) && tunInterface != null) {
                     // Kill switch: keep the TUN up so traffic is blocked
                     // (blackholed) instead of leaking onto the direct
@@ -220,7 +289,7 @@ class NexVpnService : VpnService() {
                     break // restartEnginesOnTun spawns a fresh monitor
                 }
                 if (!Settings.getBool(this, "autoReconnect", true)) {
-                    TunnelState.log("ERROR", "Tunnel process died — disconnecting (auto-reconnect is off)")
+                    TunnelState.log("ERROR", "Tunnel down — disconnecting (auto-reconnect is off)")
                     stopTunnel()
                     stopSelf()
                     break
@@ -233,11 +302,12 @@ class NexVpnService : VpnService() {
                 }
                 val attempt = ++reconnectAttempts
                 reconnecting = true
-                TunnelState.log("WARN", "Tunnel process died — auto-reconnect attempt $attempt/5")
+                TunnelState.log("WARN", "Tunnel down — auto-reconnect attempt $attempt/5")
                 TunnelState.connected.value = false
                 stopTunnel()
+                val gen = startGeneration
                 sleepInterruptible(2000L * attempt, generation)
-                if (!userStopped) startTunnel()
+                if (!userStopped) startTunnel(gen)
                 reconnecting = false
                 break // startTunnel spawns a fresh monitor
             }
@@ -291,6 +361,10 @@ class NexVpnService : VpnService() {
         // the remaining backoff (30s kill switch / 10s auto-reconnect).
         reconnecting = false
         monitorGeneration++
+        // Invalidate any in-flight startup thread (see abortIfStale).
+        startGeneration++
+        synchronized(startLock) { activeStartGen = 0 }
+        SecureTime.persist(this)
         val wasActive = tunInterface != null ||
             TunnelState.connected.value || TunnelState.connecting.value
         EngineManager.stopAll()
@@ -305,6 +379,7 @@ class NexVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        userStopped = true
         stopTunnel()
         stopSelf()
         super.onRevoke()

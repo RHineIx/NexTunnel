@@ -179,7 +179,6 @@ internal fun ConfigsScreen(
     onPing: (Long, Int) -> Unit,
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var importOpen by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
@@ -445,7 +444,7 @@ internal fun ConfigsScreen(
                 TextButton(enabled = qrTarget != null, onClick = {
                     if (qrTarget != null) {
                         qrTarget = null
-                        clipboard.setText(AnnotatedString(link))
+                        copySensitiveLink(context, link)
                     }
                 }) { Text("Copy link", color = NexColors.AccentSoft) }
             },
@@ -574,7 +573,7 @@ internal fun ConfigsScreen(
                             ))
                         }
                         ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
-                            clipboard.setText(AnnotatedString(app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt)))
+                            copySensitiveLink(context, app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt))
                             TunnelState.log("INFO", "Link copied: ${config.name}")
                         }
                         ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
@@ -589,6 +588,21 @@ internal fun ConfigsScreen(
         PrimaryButton(R.drawable.ic_tabler_plus, "Add manually", Modifier.cardEntrance(configs.size.coerceAtLeast(1) + 1), onAdd)
         Spacer(Modifier.height(18.dp))
     }
+}
+
+/**
+ * Copy a credential-bearing link, marked sensitive on API 33+ so it stays
+ * out of clipboard history/preview UI.
+ */
+internal fun copySensitiveLink(context: android.content.Context, link: String) {
+    val clip = android.content.ClipData.newPlainText("NexTunnel config", link)
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    val manager = context.getSystemService(android.content.ClipboardManager::class.java)
+    manager?.setPrimaryClip(clip)
 }
 
 @Composable

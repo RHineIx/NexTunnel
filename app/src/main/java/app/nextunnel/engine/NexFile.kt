@@ -194,7 +194,7 @@ object NexFile {
                 // Header protection applies to every config in the file,
                 // exactly as in single import; payload values can only
                 // strengthen it, never weaken it.
-                val cfg = ConfigStore.fromJson(arr.getJSONObject(i))
+                val cfg = ConfigStore.fromJson(arr.getJSONObject(i), strictSecurity = true)
                 cfg.copy(
                     id = System.currentTimeMillis() + i,
                     locked = cfg.locked || h.optBoolean("locked", false),
@@ -232,7 +232,7 @@ object NexFile {
         val h = JSONObject(String(header, Charsets.UTF_8))
         if (!validHeader(h)) return null
         val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
-        val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)))
+        val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)), strictSecurity = true)
         cfg.copy(
             id = System.currentTimeMillis(),
             locked = cfg.locked || h.optBoolean("locked", false),

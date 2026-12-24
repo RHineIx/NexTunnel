@@ -254,10 +254,13 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         }
     }
 
-    fun configKey(c: TunnelConfig) = listOf(
-        c.protocol.name, c.server.lowercase(), c.port.toString(), c.uuid,
-        c.password, c.network, c.path, c.host,
-    ).joinToString("|")
+    // Full-content key: configs differing only in security/SNI/Reality/
+    // flow/method/SSH/DNSTT/locked/expiry are distinct, not duplicates.
+    fun configKey(c: TunnelConfig): String {
+        val o = ConfigStore.toJson(c.copy(server = c.server.lowercase()))
+        listOf("id", "name", "pingMs", "detail").forEach { o.remove(it) }
+        return o.toString()
+    }
 
     /** Adds imported configs, skipping content duplicates. Returns added count. */
     fun importConfigs(imported: List<TunnelConfig>, selectIfEmpty: Boolean = false): Int {
@@ -345,6 +348,14 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         )
     }
 
+    /** Stop, then start again on the currently selected config. */
+    fun restartTunnel() {
+        NexVpnService.stop(context)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            NexVpnService.start(context)
+        }, 700)
+    }
+
     fun select(config: TunnelConfig) {
         val changed = selectedId != config.id
         selectedId = config.id
@@ -356,10 +367,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         }
         if (changed && (connected || connecting) && !SecureTime.isExpired(context, config.expiresAt)) {
             TunnelState.log("INFO", "Switching to ${config.name}, reconnecting…")
-            NexVpnService.stop(context)
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                NexVpnService.start(context)
-            }, 700)
+            restartTunnel()
         }
     }
 
@@ -493,6 +501,17 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                                 if (idx >= 0) configs[idx] = config else configs.add(config)
                                 persist()
                                 if (wasEmpty) select(config)
+                                // Editing the live config: apply the new
+                                // values now instead of running stale ones.
+                                if (idx >= 0 && config.id == selectedId && (connected || connecting)) {
+                                    if (SecureTime.isExpired(context, config.expiresAt)) {
+                                        TunnelState.log("ERROR", "Config expired: ${config.name}")
+                                        NexVpnService.stop(context)
+                                    } else {
+                                        TunnelState.log("INFO", "Config updated, reconnecting…")
+                                        restartTunnel()
+                                    }
+                                }
                                 clearEditorDraft()
                                 editing = false
                                 tab = Tab.Configs
@@ -521,7 +540,14 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                                 configs.remove(config)
                                 persist()
                                 if (selectedId == config.id) {
-                                    configs.firstOrNull()?.let { select(it) }
+                                    val next = configs.firstOrNull()
+                                    if (next != null) select(next) else {
+                                        selectedId = 0L
+                                        Settings.putLong(context, "selectedId", 0L)
+                                        // Never leave the tunnel running on
+                                        // a deleted config.
+                                        if (connected || connecting) NexVpnService.stop(context)
+                                    }
                                 }
                             },
                             onPing = { id, ms ->

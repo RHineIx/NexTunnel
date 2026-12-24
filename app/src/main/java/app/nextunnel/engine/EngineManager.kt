@@ -12,7 +12,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.update
 
-data class LogLine(val level: String, val time: String, val message: String, val id: Long = nextLogId.incrementAndGet())
+data class LogLine(val level: String, val time: String, val message: String, val id: Long = nextLogId.incrementAndGet(), val liveKey: String? = null)
 
 private val nextLogId = AtomicLong()
 
@@ -40,6 +40,20 @@ object TunnelState {
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = LogLine(level, time, message)
         logs.update { (it + entry).takeLast(1000) }
+    }
+
+    /** Live counter line: repeats update the same entry in place. */
+    fun logLive(key: String, level: String, message: String) {
+        if (!logsEnabled) return
+        val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        logs.update { list ->
+            val idx = list.indexOfLast { it.liveKey == key }
+            if (idx >= 0) {
+                list.toMutableList().also { it[idx] = it[idx].copy(level = level, message = message) }
+            } else {
+                (list + LogLine(level, time, message, liveKey = key)).takeLast(1000)
+            }
+        }
     }
 
     fun clearLogs() { logs.value = emptyList() }
@@ -114,38 +128,67 @@ object EngineManager {
             }.apply { isDaemon = true }.start()
             Thread {
               try {
-                // Collapse repeated engine lines (e.g. hundreds of
-                // "network is unreachable" per second while mobile data
-                // is off): same normalized line within 5s is counted,
-                // then summarized once.
-                var lastKey = ""
-                var lastAt = 0L
-                var suppressed = 0
+                // Aggregate repeated engine errors by kind into one live
+                // counter line, closed after 30s quiet. Alternating line
+                // shapes (with/without connection id) used to defeat the
+                // old exact-match collapse and flood the log.
+                data class Agg(var count: Int, val firstAt: Long, var lastAt: Long, val label: String)
+                val aggs = mutableMapOf<String, Agg>()
+                fun fmt(t: Long) = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date(t))
+                fun closeAgg(key: String, a: Agg) {
+                    val secs = ((a.lastAt - a.firstAt) / 1000).coerceAtLeast(1)
+                    TunnelState.logLive(key, "WARN", "${a.label} \u00d7${a.count} \u00b7 ${fmt(a.firstAt)}\u2013${fmt(a.lastAt)} (${secs}s) \u00b7 ended")
+                }
+                fun kindOf(line: String): Pair<String, String>? = when {
+                    line.contains("network is unreachable", true) -> "unreachable" to "Network unreachable"
+                    line.contains("i/o timeout", true) -> "iotimeout" to "Connection i/o timeout"
+                    line.contains("bad handshake", true) -> "handshake" to "WebSocket bad handshake"
+                    line.contains("cannot find the pending request", true) -> "dnspending" to "DNS late reply (harmless)"
+                    line.contains("connection refused", true) -> "refused" to "Connection refused"
+                    else -> null
+                }
+                var lastUnknownKey = ""
+                var lastUnknownAt = 0L
+                var unknownSuppressed = 0
                 p.inputStream.bufferedReader().forEachLine { line ->
-                    val level = when {
-                        line.contains("ERROR", true) || line.contains("failed", true) -> "ERROR"
-                        line.contains("WARN", true) -> "WARN"
-                        line.contains("DEBUG", true) -> "DEBUG"
-                        else -> "INFO"
-                    }
-                    val key = line.replace(Regex("\\[[0-9]+]"), "")
-                        .replace(Regex("^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} "), "")
                     val now = System.currentTimeMillis()
-                    if (key == lastKey && now - lastAt < 5000) {
-                        suppressed++
-                        lastAt = now
+                    // Close aggregates quiet for 30s.
+                    val iter = aggs.entries.iterator()
+                    while (iter.hasNext()) {
+                        val (k, a) = iter.next()
+                        if (now - a.lastAt > 30_000) { closeAgg(k, a); iter.remove() }
+                    }
+                    val kind = kindOf(line)
+                    if (kind != null) {
+                        val (key, label) = kind
+                        val a = aggs.getOrPut(key) { Agg(0, now, now, label) }
+                        a.count++; a.lastAt = now
+                        TunnelState.logLive(key, if (key == "dnspending") "WARN" else "ERROR",
+                            "$label \u00d7${a.count} \u00b7 since ${fmt(a.firstAt)} \u00b7 last ${fmt(now)}")
                     } else {
-                        if (suppressed > 0) {
-                            TunnelState.log("WARN", "… previous engine line repeated $suppressed more time(s)")
-                            suppressed = 0
+                        val level = when {
+                            line.contains("ERROR", true) || line.contains("failed", true) -> "ERROR"
+                            line.contains("WARN", true) -> "WARN"
+                            line.contains("DEBUG", true) -> "DEBUG"
+                            else -> "INFO"
                         }
-                        lastKey = key
-                        lastAt = now
-                        TunnelState.log(level, line)
+                        val key = line.replace(Regex("\\[[0-9]+]"), "")
+                            .replace(Regex("^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} "), "")
+                        if (key == lastUnknownKey && now - lastUnknownAt < 10_000) {
+                            unknownSuppressed++; lastUnknownAt = now
+                        } else {
+                            if (unknownSuppressed > 0) {
+                                TunnelState.log("WARN", "\u2026 previous engine line repeated $unknownSuppressed more time(s)")
+                                unknownSuppressed = 0
+                            }
+                            lastUnknownKey = key; lastUnknownAt = now
+                            TunnelState.log(level, line)
+                        }
                     }
                 }
-                if (suppressed > 0) {
-                    TunnelState.log("WARN", "… previous engine line repeated $suppressed more time(s)")
+                aggs.forEach { (k, a) -> closeAgg(k, a) }
+                if (unknownSuppressed > 0) {
+                    TunnelState.log("WARN", "\u2026 previous engine line repeated $unknownSuppressed more time(s)")
                 }
               } catch (e: Exception) {
                 // Stream closed because the process was destroyed: normal.
@@ -341,6 +384,46 @@ object EngineManager {
             }
         } catch (e: Exception) {
             TunnelState.log("DEBUG", "UDP check error: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Upstream health probe: SOCKS5 CONNECT to a stable anycast
+     * address through the tunnel. Engine-process liveness alone cannot
+     * tell a dead carrier/server path from a healthy one (the local
+     * inbound answers either way); a completed CONNECT proves the
+     * whole path. IP literal, so no DNS is involved.
+     */
+    fun probeUpstream(socksPort: Int): Boolean {
+        return try {
+            java.net.Socket().use { tcp ->
+                tcp.soTimeout = 4000
+                tcp.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 2000)
+                if (!socksAuthHandshake(socksPort, tcp)) return false
+                val out = tcp.getOutputStream(); val inp = tcp.getInputStream()
+                // CONNECT 1.1.1.1:443
+                out.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x01, 0xBB.toByte()))
+                out.flush()
+                fun readFully(n: Int): ByteArray? {
+                    val buf = ByteArray(n); var got = 0
+                    while (got < n) {
+                        val r = inp.read(buf, got, n - got)
+                        if (r < 0) return null
+                        got += r
+                    }
+                    return buf
+                }
+                val head = readFully(4) ?: return false
+                if (head[0] != 0x05.toByte() || head[1] != 0.toByte()) return false
+                val addrLen = when (head[3].toInt()) {
+                    1 -> 4; 4 -> 16
+                    3 -> inp.read().takeIf { it >= 0 } ?: return false
+                    else -> return false
+                }
+                readFully(addrLen + 2) != null
+            }
+        } catch (e: Exception) {
             false
         }
     }
