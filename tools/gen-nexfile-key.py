@@ -1,22 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the scattered .nex key shares compiled into libnexfile.so.
-
-The master key itself is never committed. CI injects it through the
-NEXFILE_MASTER_KEY environment variable (GitHub Actions secret, 64 hex
-chars = 32 bytes). Without it a clearly-marked development key is used
-so local builds work; .nex files from dev builds do not open in release
-builds and vice versa. Set NEXFILE_REQUIRE_KEY=1 (release workflow) to
-fail instead of falling back.
-
-Output goes to engine/nexfile/generated/ (gitignored, deleted by
-build-engines.sh after compiling): the key is split into 8 XOR shares
-spread over three C files, each share stored under its own mask /
-rotation / addition transform, next to decoy tables. The last share is
-additionally bound to the release signing-certificate SHA-256: at
-runtime it is unmasked with the actual certificate hash, so a
-repackaged APK derives the wrong key. Override the expected hash with
-NEXFILE_CERT_SHA256 if the signing key ever rotates.
-"""
+"""Generate native sources for the .nex format."""
 
 import hashlib
 import os
@@ -26,7 +9,6 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT = os.path.join(ROOT, "engine", "nexfile", "generated")
 
-# Public information: SHA-256 of the release signing certificate.
 DEFAULT_CERT_SHA256 = (
     "0e5a42e86e264405e55937c4fca5ebb9fb77227ffb45516fb7691dadd8b90aa5"
 )
@@ -87,7 +69,6 @@ def main():
         last[i] ^= cert[i]
     shares.append(bytes(last))
 
-    # Self-check: XOR of all shares, with the cert hash applied to the
     # last one at runtime, must reproduce the key.
     acc = bytearray(32)
     for s in shares:
@@ -106,12 +87,10 @@ def main():
             "void nex_share_7(const uint8_t cert[32], uint8_t out[32]);\n"
         )
 
-    # Three translation units, shares interleaved so no single file
     # holds consecutive pieces.
     groups = [[0, 3, 6], [1, 4], [2, 5, 7]]
     for part, group in enumerate(groups):
         lines = ['#include "shares.h"', "#include <string.h>", ""]
-        # Decoy tables, kept in the binary on purpose.
         for d in range(3):
             lines.append(
                 f'__attribute__((used)) {c_array(f"decoy_{part}_{d}", secrets.token_bytes(32))}'

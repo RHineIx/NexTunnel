@@ -80,8 +80,6 @@ jobs:
         shell: bash
         env:
           NDK: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-          # .nex master key: injected only here, turned into scattered
-          # native shares at build time, never present in the repo.
           # The build fails if the secret is missing instead of
           # silently shipping the development key.
           NEXFILE_MASTER_KEY: ${{ secrets.NEXFILE_MASTER_KEY }}
@@ -107,7 +105,6 @@ jobs:
           set -euo pipefail
           # Fail explicitly instead of silently publishing a debug-signed
           # release (which would not install over the official build and
-          # whose .nex key shares are bound to the release certificate).
           MISSING=""
           [ -z "$KEYSTORE_BASE64" ] && MISSING="$MISSING KEYSTORE_BASE64"
           [ -z "$KEYSTORE_PASSWORD" ] && MISSING="$MISSING KEYSTORE_PASSWORD"
@@ -150,7 +147,6 @@ jobs:
           APK="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
           # Fail the release if any engine binary is missing from the APK:
-          # 4 Go engines + libnexfile (.nex keys) + hev-socks5-tunnel (JNI tun2socks).
           ENGINES="$(unzip -l "$APK" | grep -c 'lib/arm64-v8a/libnex[a-z0-9]*\.so' || true)"
           echo "Go engine binaries inside the APK: $ENGINES"
           if [ "$ENGINES" -ne 5 ]; then
@@ -164,8 +160,6 @@ jobs:
             exit 1
           fi
           # The APK must be signed with the official release certificate:
-          # updates refuse a different signature, and the .nex key shares
-          # are bound to this exact fingerprint.
           EXPECTED_CERT="0e5a42e86e264405e55937c4fca5ebb9fb77227ffb45516fb7691dadd8b90aa5"
           ACTUAL_CERT="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify \
             --print-certs "$APK" \

@@ -51,14 +51,9 @@ echo "==> libhev-socks5-tunnel.so  (hev-socks5-tunnel, NDK)"
 (cd "$HEV_BUILD" && "${NDK:?set NDK=/path/to/android-ndk}/ndk-build" \
   APP_ABI=arm64-v8a -j"$(nproc)" >/dev/null)
 cp "$HEV_BUILD/libs/arm64-v8a/libhev-socks5-tunnel.so" "$OUT/"
-# libnexfile.so: .nex key shares (JNI, NDK clang). The master key is
-# injected via NEXFILE_MASTER_KEY (CI secret) and turned into scattered
-# XOR shares by the generator; generated sources are deleted right
-# after compiling so key material never lingers in the tree. Without
-# the env var a development key is used (see gen-nexfile-key.py).
+# libnexfile.so (JNI, NDK clang).
 echo "==> libnexfile.so  (nexfile, NDK)"
-# Delete generated key-share sources even if generation/compile fails,
-# so key material never lingers in the tree.
+# Delete generated sources even if generation/compile fails.
 cleanup_nexfile_generated() {
   if [ -z "${NEXFILE_KEEP_GENERATED:-}" ]; then
     rm -rf engine/nexfile/generated

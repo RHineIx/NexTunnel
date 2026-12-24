@@ -8,19 +8,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-/**
- * .nex config file: AES-256-GCM encrypted. The master key is injected
- * at build time from a CI secret and compiled into libnexfile.so as 8
- * scattered XOR shares (see tools/gen-nexfile-key.py); it never exists
- * in this repository. Shares are fetched one by one and combined in
- * memory, and the last share is bound to the release signing
- * certificate, so a repackaged APK derives the wrong key.
- * Layout: magic "NEX1" | headerLen(2B BE) | header JSON | nonce(12B) | ciphertext
- * Header: {v, keyId, name, locked, expiresAt} — also bound as GCM AAD
- * so it cannot be tampered with (e.g. extending expiry) without
- * breaking auth. Format v2 rotated the key after v1's key had been
- * committed to the public repository; v1 files no longer import.
- */
+/** Encrypted config file (.nex / nex://). */
 object NexFile {
     init { System.loadLibrary("nexfile") }
     private external fun nativeShare(index: Int, certHash: ByteArray): ByteArray

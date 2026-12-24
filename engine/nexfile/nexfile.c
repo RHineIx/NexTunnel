@@ -4,14 +4,7 @@
 
 #include "generated/shares.h"
 
-/* .nex key shares. No key material lives in this repository: the
- * shares are generated at build time from the NEXFILE_MASTER_KEY
- * secret by tools/gen-nexfile-key.py into generated/ (gitignored) and
- * compiled in scattered across several translation units. The key is
- * split into 8 XOR shares; Kotlin fetches them one by one and combines
- * them in memory, so no single call or table holds the key. The last
- * share is unmasked with the app signing-certificate hash, binding
- * release builds to the official signature. */
+/* Native part of the .nex format. */
 
 JNIEXPORT jbyteArray JNICALL
 Java_app_nextunnel_engine_NexFile_nativeShare(JNIEnv *env, jobject thiz,
