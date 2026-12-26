@@ -191,6 +191,7 @@ fun NexSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 fun ToggleRow(
     label: String,
     checked: Boolean,
+    description: String? = null,
     @DrawableRes icon: Int? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
@@ -205,7 +206,16 @@ fun ToggleRow(
             )
             Spacer(Modifier.size(13.dp))
         }
-        Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, fontSize = 15.sp)
+            if (description != null) {
+                Text(
+                    description, fontSize = 12.5.sp,
+                    color = NexColors.TextSecondary,
+                )
+            }
+        }
+        Spacer(Modifier.size(10.dp))
         NexSwitch(checked, onCheckedChange)
     }
 }

@@ -34,6 +34,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
@@ -80,6 +81,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
@@ -172,13 +175,27 @@ internal fun PerAppPicker(onBack: () -> Unit) {
     var selected by remember {
         mutableStateOf(Settings.getStringSet(context, "perAppPackages"))
     }
-    val apps = remember {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        context.packageManager.queryIntentActivities(intent, 0)
-            .map { it.activityInfo.packageName to it.loadLabel(context.packageManager).toString() }
-            .distinctBy { it.first }
-            .filter { it.first != context.packageName }
-            .sortedBy { it.second.lowercase() }
+    var showSystem by remember {
+        mutableStateOf(Settings.getBool(context, "perAppShowSystem", false))
+    }
+    // Loading every installed package + label on the main thread
+    // froze the UI for a moment; do it on IO and swap the list in.
+    var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    LaunchedEffect(showSystem) {
+        apps = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val list = if (showSystem) {
+                pm.getInstalledApplications(0)
+                    .map { it.packageName to pm.getApplicationLabel(it).toString() }
+            } else {
+                val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                pm.queryIntentActivities(intent, 0)
+                    .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+            }
+            list.distinctBy { it.first }
+                .filter { it.first != context.packageName }
+                .sortedBy { it.second.lowercase() }
+        }
     }
     val visible = apps.filter {
         query.isBlank() || it.second.contains(query, true) || it.first.contains(query, true)
@@ -196,6 +213,79 @@ internal fun PerAppPicker(onBack: () -> Unit) {
             leading = {
                 IconButton(onClick = onBack) {
                     Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                }
+            },
+            trailing = {
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(
+                            painterResource(R.drawable.ic_tabler_dots_vertical), "More",
+                            tint = NexColors.TextSecondary,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = NexColors.Surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 12.dp,
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp, NexColors.Border,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember {
+                                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                                    },
+                                    indication = null,
+                                ) {
+                                    showSystem = !showSystem
+                                    Settings.putBool(context, "perAppShowSystem", showSystem)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Show system apps", fontSize = 14.5.sp,
+                                color = NexColors.TextPrimary,
+                            )
+                            Spacer(Modifier.size(28.dp))
+                            val bg by animateColorAsState(
+                                if (showSystem) NexColors.Teal else Color.Transparent,
+                                tween(220), label = "sysCheckBg",
+                            )
+                            val border by animateColorAsState(
+                                if (showSystem) NexColors.Teal else NexColors.Border,
+                                tween(220), label = "sysCheckBorder",
+                            )
+                            Box(
+                                modifier = Modifier.size(22.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(bg)
+                                    .border(1.5.dp, border, RoundedCornerShape(7.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val checkAlpha by animateFloatAsState(
+                                    if (showSystem) 1f else 0f,
+                                    tween(200), label = "sysCheckAlpha",
+                                )
+                                Icon(
+                                    painterResource(R.drawable.ic_tabler_check), null,
+                                    tint = NexColors.OnAccent,
+                                    modifier = Modifier.size(14.dp)
+                                        .graphicsLayer {
+                                            alpha = checkAlpha
+                                            val sc = 0.6f + 0.4f * checkAlpha
+                                            scaleX = sc; scaleY = sc
+                                        },
+                                )
+                            }
+                        }
+                    }
                 }
             },
         )

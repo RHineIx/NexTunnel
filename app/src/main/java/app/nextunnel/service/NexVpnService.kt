@@ -54,7 +54,12 @@ class NexVpnService : VpnService() {
             else -> {
                 // App, boot receiver and tile can all request start. Reserve the
                 // connecting state before the worker runs to reject duplicate starts.
-                if (TunnelState.connected.value || TunnelState.connecting.value || reconnecting) {
+                // Blocked counts too: the kill switch is holding the TUN,
+                // and a fresh start over it would replace the interface
+                // (and leak the old fd) instead of unblocking cleanly.
+                if (TunnelState.connected.value || TunnelState.connecting.value ||
+                    TunnelState.blocked.value || reconnecting
+                ) {
                     return START_STICKY
                 }
                 TunnelState.connecting.value = true
@@ -67,9 +72,10 @@ class NexVpnService : VpnService() {
                     try {
                         startTunnel(gen)
                     } catch (e: Exception) {
-                        TunnelState.log("ERROR", "VPN startup failed: ${e.message}")
-                        stopTunnel()
-                        stopSelf()
+                        // Same rule as a false return: if the TUN is
+                        // already up and the kill switch is on, hold it
+                        // blocked instead of tearing down into a leak.
+                        enterBlockedOrStop("VPN startup failed: ${e.message}")
                     }
                 }.apply { isDaemon = true; start() }
             }
@@ -131,15 +137,10 @@ class NexVpnService : VpnService() {
         if (abortIfStale(gen)) return
         startForegroundNotification(config.name)
 
-        // 1) Core engine with local SOCKS inbound.
-        if (!EngineManager.startEngine(this, config, socksPort, dns1, dns2)) {
-            TunnelState.connecting.value = false
-            stopSelf()
-            return
-        }
-        if (abortIfStale(gen)) return
-
-        // 2) TUN interface routing all traffic into tun2socks.
+        // 1) TUN first: from this moment traffic enters the tunnel
+        // interface and blackholes until the engines are up, so the
+        // connect window cannot leak onto the direct connection
+        // (kill switch covers startup, not only mid-session drops).
         val builder = Builder()
             .setSession("NexTunnel · ${config.name}")
             .setMtu(1500)
@@ -184,15 +185,22 @@ class NexVpnService : VpnService() {
         }
         tunInterface = pfd
         if (abortIfStale(gen, pfd)) return
+        // 2) Core engine with local SOCKS inbound (our uid bypasses
+        // the TUN, so its outbound socket cannot loop).
+        if (!EngineManager.startEngine(this, config, socksPort, dns1, dns2)) {
+            enterBlockedOrStop("Engine failed to start")
+            return
+        }
+        if (abortIfStale(gen, pfd)) return
         if (!EngineManager.startTun2Socks(this, pfd, socksPort)) {
-            stopTunnel()
-            stopSelf()
+            enterBlockedOrStop("tun2socks failed to start")
             return
         }
         if (abortIfStale(gen, pfd)) return
         synchronized(startLock) { if (activeStartGen == gen) activeStartGen = 0 }
         TunnelState.connected.value = true
         TunnelState.connecting.value = false
+        TunnelState.blocked.value = false
         TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
         if (Settings.getBool(this, "checkUdp", true)) {
             Thread {
@@ -221,10 +229,22 @@ class NexVpnService : VpnService() {
                 // Enforce expiry during the session, not only at start:
                 // a session begun before expiry must not run forever.
                 if (isExpired(activeExpiresAt)) {
-                    TunnelState.log("ERROR", "Config expired during session — disconnecting")
-                    userStopped = true
-                    stopTunnel()
-                    stopSelf()
+                    // Expiry must not leak either: with the kill
+                    // switch on, hold the TUN blocked until the user
+                    // disconnects manually.
+                    if (Settings.getBool(this, "killSwitch", false) && tunInterface != null) {
+                        TunnelState.log("ERROR", "Config expired — kill switch blocking traffic")
+                        EngineManager.stopAll()
+                        TunnelState.connected.value = false
+                        TunnelState.connecting.value = false
+                        TunnelState.blocked.value = true
+                        startForegroundNotification("Config expired", blocked = true)
+                    } else {
+                        TunnelState.log("ERROR", "Config expired during session — disconnecting")
+                        userStopped = true
+                        stopTunnel()
+                        stopSelf()
+                    }
                     break
                 }
                 if (reconnecting) continue
@@ -271,7 +291,9 @@ class NexVpnService : VpnService() {
                     reconnecting = true
                     TunnelState.connected.value = false
                     TunnelState.connecting.value = true
+                    TunnelState.blocked.value = true
                     TunnelState.log("ERROR", "Tunnel dropped — kill switch blocking traffic, reconnecting…")
+                    startForegroundNotification("Reconnecting…", blocked = true)
                     EngineManager.stopAll()
                     var attempt = 0
                     while (!userStopped && generation == monitorGeneration) {
@@ -339,7 +361,9 @@ class NexVpnService : VpnService() {
         if (userStopped) { EngineManager.stopAll(); return false }
         TunnelState.connected.value = true
         TunnelState.connecting.value = false
+        TunnelState.blocked.value = false
         TunnelState.log("INFO", "Connected · ${config.name} via ${config.coreLabel}")
+        startForegroundNotification(config.name)
         startReconnectMonitor()
         return true
     }
@@ -351,6 +375,25 @@ class NexVpnService : VpnService() {
             val slice = minOf(250L, remaining)
             Thread.sleep(slice)
             remaining -= slice
+        }
+    }
+
+    /**
+     * Startup failed with the TUN already up: with the kill switch
+     * on, hold it blocked (no leak) until manual disconnect;
+     * otherwise tear down cleanly.
+     */
+    private fun enterBlockedOrStop(reason: String) {
+        EngineManager.stopAll()
+        TunnelState.connecting.value = false
+        if (Settings.getBool(this, "killSwitch", false) && tunInterface != null && !userStopped) {
+            TunnelState.blocked.value = true
+            TunnelState.log("ERROR", "$reason — kill switch blocking traffic")
+            startForegroundNotification(reason, blocked = true)
+        } else {
+            TunnelState.log("ERROR", reason)
+            stopTunnel()
+            stopSelf()
         }
     }
 
@@ -366,12 +409,14 @@ class NexVpnService : VpnService() {
         synchronized(startLock) { activeStartGen = 0 }
         SecureTime.persist(this)
         val wasActive = tunInterface != null ||
-            TunnelState.connected.value || TunnelState.connecting.value
+            TunnelState.connected.value || TunnelState.connecting.value ||
+            TunnelState.blocked.value
         EngineManager.stopAll()
         runCatching { tunInterface?.close() }
         tunInterface = null
         TunnelState.connected.value = false
         TunnelState.connecting.value = false
+        TunnelState.blocked.value = false
         // stopTunnel runs again from onDestroy after a normal stop;
         // only log the disconnect once.
         if (wasActive) TunnelState.log("WARN", "Disconnected")
@@ -390,7 +435,7 @@ class NexVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun startForegroundNotification(name: String) {
+    private fun startForegroundNotification(name: String, blocked: Boolean = false) {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -414,7 +459,7 @@ class NexVpnService : VpnService() {
             Notification.Builder(this)
         }
         val notification: Notification = builder
-            .setContentTitle("NexTunnel connected")
+            .setContentTitle(if (blocked) "NexTunnel blocked — kill switch" else "NexTunnel connected")
             .setContentText(name)
             .setSmallIcon(R.drawable.ic_tabler_shield_lock)
             .setContentIntent(openIntent)

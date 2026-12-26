@@ -233,7 +233,7 @@ internal fun SettingsScreen(
                     ) { onThemeMode(ThemeMode.Dark) }
                 }
             }
-            ToggleRow("Dynamic colors", dynamicColors, R.drawable.ic_tabler_palette) { onDynamicColors(it) }
+            ToggleRow("Dynamic colors", dynamicColors, "Match colors to your wallpaper", R.drawable.ic_tabler_palette) { onDynamicColors(it) }
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Connection", entranceIndex = 1) {
@@ -243,22 +243,59 @@ internal fun SettingsScreen(
                     if (it in 1024..65535) Settings.putInt(context, "localPort", it)
                 }
             }, KeyboardType.Number, error = portError)
-            ToggleRow("Auto reconnect", autoReconnect, R.drawable.ic_tabler_refresh) {
+            ToggleRow("Auto reconnect", autoReconnect, "Reconnect automatically if the tunnel drops", R.drawable.ic_tabler_refresh) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
             }
-            ToggleRow("Kill switch (block traffic if tunnel drops)", killSwitch, R.drawable.ic_tabler_shield_lock) {
+            ToggleRow("Kill switch", killSwitch, "Block traffic if the tunnel drops", R.drawable.ic_tabler_shield_lock) {
                 killSwitch = it; Settings.putBool(context, "killSwitch", it)
             }
-            ToggleRow("Ping", pingEnabled, R.drawable.ic_tabler_gauge) {
+            // Always-on is the system half of the kill switch: only
+            // relevant while it is on. Process death / system revoke
+            // cannot be covered from inside the app; Android's
+            // Always-on VPN + "Block connections without VPN" is
+            // the only full cover.
+            AnimatedVisibility(visible = killSwitch) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable {
+                        runCatching {
+                            context.startActivity(
+                                Intent("android.net.vpn.SETTINGS")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_lock), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp),
+                )
+                Spacer(Modifier.size(13.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Always-on VPN (system)", fontSize = 15.sp)
+                    Text(
+                        "Also enable “Block connections without VPN” for full cover",
+                        fontSize = 12.sp, color = NexColors.TextSecondary,
+                    )
+                }
+                Icon(
+                    painterResource(R.drawable.ic_tabler_chevron_right), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                )
+            }
+            }
+            ToggleRow("Ping", pingEnabled, "Show direct latency on config cards", R.drawable.ic_tabler_gauge) {
                 pingEnabled = it; Settings.putBool(context, "pingEnabled", it)
             }
-            ToggleRow("Check UDP after connect", checkUdp, R.drawable.ic_tabler_activity) {
+            ToggleRow("Check UDP after connect", checkUdp, "Verify UDP works through the tunnel", R.drawable.ic_tabler_activity) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
             }
-            ToggleRow("Start after device reboot", startOnBoot, R.drawable.ic_tabler_power) {
+            ToggleRow("Start after device reboot", startOnBoot, "Connect automatically after restarting", R.drawable.ic_tabler_power) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
-            ToggleRow("Logs", logsEnabled, R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
+            ToggleRow("Logs", logsEnabled, "Keep a live connection log", R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
             Row(
                 modifier = Modifier.fillMaxWidth()
                     .clickable { SplashReplay.trigger++ }
@@ -270,7 +307,13 @@ internal fun SettingsScreen(
                     tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp),
                 )
                 Spacer(Modifier.size(13.dp))
-                Text("Replay splash & permissions", fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Replay splash & permissions", fontSize = 15.sp)
+                    Text(
+                        "Show the welcome and permissions again",
+                        fontSize = 12.5.sp, color = NexColors.TextSecondary,
+                    )
+                }
                 Icon(
                     painterResource(R.drawable.ic_tabler_chevron_right), null,
                     tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
@@ -289,7 +332,7 @@ internal fun SettingsScreen(
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
-            ToggleRow("Ignore battery optimizations", batteryExempt, R.drawable.ic_tabler_battery_charging) {
+            ToggleRow("Ignore battery optimizations", batteryExempt, "Keep the tunnel alive in the background", R.drawable.ic_tabler_battery_charging) {
                 if (!batteryExempt) {
                     runCatching {
                         context.startActivity(
@@ -315,7 +358,7 @@ internal fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("Per-app proxy", entranceIndex = 3) {
-            ToggleRow("Only selected apps use the tunnel", perApp, R.drawable.ic_tabler_apps) {
+            ToggleRow("Only selected apps use the tunnel", perApp, "Other apps connect directly", R.drawable.ic_tabler_apps) {
                 perApp = it; Settings.putBool(context, "perApp", it)
             }
             Row(
@@ -343,7 +386,7 @@ internal fun SettingsScreen(
             var checking by remember { mutableStateOf(false) }
             var downloadProgress by remember { mutableStateOf(-1) }
             var downloadId by remember { mutableStateOf(-1L) }
-            ToggleRow("Automatic updates", autoUpdate, R.drawable.ic_tabler_refresh) {
+            ToggleRow("Automatic updates", autoUpdate, icon = R.drawable.ic_tabler_refresh) {
                 autoUpdate = it; Settings.putBool(context, "autoUpdateCheck", it)
             }
             AnimatedVisibility(

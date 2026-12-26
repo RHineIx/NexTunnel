@@ -33,11 +33,21 @@ class NexTunnelTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
         listening?.cancel()
-        renderTile(TunnelState.connected.value, TunnelState.connecting.value)
+        renderTile(
+            TunnelState.connected.value,
+            TunnelState.connecting.value,
+            TunnelState.blocked.value,
+        )
         listening = scope.launch {
-            combine(TunnelState.connected, TunnelState.connecting) { connected, connecting ->
-                connected to connecting
-            }.collect { (connected, connecting) -> renderTile(connected, connecting) }
+            combine(
+                TunnelState.connected,
+                TunnelState.connecting,
+                TunnelState.blocked,
+            ) { connected, connecting, blocked ->
+                Triple(connected, connecting, blocked)
+            }.collect { (connected, connecting, blocked) ->
+                renderTile(connected, connecting, blocked)
+            }
         }
     }
 
@@ -58,12 +68,16 @@ class NexTunnelTileService : TileService() {
     }
 
     private fun toggle() {
-        if (TunnelState.connecting.value) return
-        if (TunnelState.connected.value) {
+        // Blocked = kill switch holding the TUN: a tap unblocks by
+        // stopping, it must not start a fresh tunnel over the held one.
+        // Checked before connecting: during kill-switch reconnect both
+        // are true, and the tap must still be able to unblock.
+        if (TunnelState.connected.value || TunnelState.blocked.value) {
             runCatching { NexVpnService.stop(this) }
                 .onFailure { openConnectActivity(stop = true) }
             return
         }
+        if (TunnelState.connecting.value) return
         // Consent cannot be granted by a background service. Only launch the
         // permission activity if consent/config is missing or direct start fails.
         if (ConfigStore.load(this).isEmpty() || VpnService.prepare(this) != null) {
@@ -74,21 +88,22 @@ class NexTunnelTileService : TileService() {
             .onFailure { openConnectActivity() }
     }
 
-    private fun renderTile(connected: Boolean, connecting: Boolean) {
+    private fun renderTile(connected: Boolean, connecting: Boolean, blocked: Boolean) {
         val tile = qsTile ?: return
         tile.icon = Icon.createWithResource(
             this,
-            if (connected) R.drawable.ic_nex_tile_active
+            if (connected || blocked) R.drawable.ic_nex_tile_active
             else R.drawable.ic_nex_tile_inactive,
         )
         tile.label = getString(R.string.app_name)
         tile.state = when {
+            connected || blocked -> Tile.STATE_ACTIVE
             connecting -> Tile.STATE_UNAVAILABLE
-            connected -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
+                blocked -> "Blocked — kill switch"
                 connecting -> "Connecting…"
                 connected -> "Connected"
                 else -> "Disconnected"
@@ -138,7 +153,7 @@ class TileConnectActivity : ComponentActivity() {
         if (requested) return
         requested = true
         if (intent.getBooleanExtra("stop", false)) {
-            if (TunnelState.connected.value) {
+            if (TunnelState.connected.value || TunnelState.blocked.value) {
                 runCatching { NexVpnService.stop(this) }.onFailure {
                     Toast.makeText(this, "Unable to stop NexTunnel", Toast.LENGTH_SHORT).show()
                 }
@@ -151,7 +166,9 @@ class TileConnectActivity : ComponentActivity() {
             finish()
             return
         }
-        if (TunnelState.connected.value || TunnelState.connecting.value) {
+        if (TunnelState.connected.value || TunnelState.connecting.value ||
+            TunnelState.blocked.value
+        ) {
             finish()
             return
         }
@@ -160,7 +177,9 @@ class TileConnectActivity : ComponentActivity() {
     }
 
     private fun connect() {
-        if (!TunnelState.connected.value && !TunnelState.connecting.value) {
+        if (!TunnelState.connected.value && !TunnelState.connecting.value &&
+            !TunnelState.blocked.value
+        ) {
             runCatching { NexVpnService.start(this) }.onFailure {
                 Toast.makeText(this, "Unable to start NexTunnel", Toast.LENGTH_SHORT).show()
             }

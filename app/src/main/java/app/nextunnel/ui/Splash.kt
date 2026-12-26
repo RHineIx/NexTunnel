@@ -40,6 +40,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -79,6 +80,9 @@ import kotlin.math.roundToInt
 /** Settings can replay the splash + permissions flow. */
 object SplashReplay {
     var trigger by mutableIntStateOf(0)
+    // Last trigger already played: a replay is consumed once, so
+    // activity recreation (returning to the app) cannot replay it.
+    var consumed = 0
 }
 
 private const val SplashHoldMillis = 850L
@@ -129,8 +133,10 @@ internal fun HomeBrandTitle() {
 @Composable
 fun SplashGate(content: @Composable () -> Unit) {
     val trigger = SplashReplay.trigger
+    val replay = trigger > SplashReplay.consumed
+    if (replay) SplashReplay.consumed = trigger
     key(trigger) {
-        SplashSequence(replay = trigger > 0, content = content)
+        SplashSequence(replay = replay, content = content)
     }
 }
 
@@ -138,8 +144,8 @@ fun SplashGate(content: @Composable () -> Unit) {
 private fun SplashSequence(replay: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val startup = remember { StartupTitleState() }
-    var stage by remember { mutableIntStateOf(0) } // splash, permissions, app
-    var overlayVisible by remember { mutableStateOf(true) }
+    var stage by rememberSaveable { mutableIntStateOf(0) } // splash, permissions, app
+    var overlayVisible by rememberSaveable { mutableStateOf(true) }
     var rootOrigin by remember { mutableStateOf(Offset.Zero) }
     val travel = remember { Animatable(0f) }
     val reveal = remember { Animatable(0f) }
@@ -171,6 +177,7 @@ private fun SplashSequence(replay: Boolean, content: @Composable () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
+        if (stage == 2) { overlayVisible = false; return@LaunchedEffect }
         val needsPermissions = replay || !Settings.getBool(context, "onboardingDone", false)
         val animationsEnabled = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()
         if (!animationsEnabled) {

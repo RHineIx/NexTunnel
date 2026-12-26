@@ -169,6 +169,7 @@ import kotlin.math.roundToInt
 internal fun HomeScreen(
     connected: Boolean,
     connecting: Boolean,
+    blocked: Boolean = false,
     selected: TunnelConfig?,
     onToggleConnection: () -> Unit,
     onOpenConfigs: () -> Unit,
@@ -258,6 +259,7 @@ internal fun HomeScreen(
                     AnimatedContent(
                         targetState = when {
                             connected -> "Connected"
+                            blocked -> "Blocked — kill switch"
                             connecting -> "Connecting…"
                             else -> "Not connected"
                         },

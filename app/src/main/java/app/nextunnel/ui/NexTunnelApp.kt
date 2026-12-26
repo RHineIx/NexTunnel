@@ -198,6 +198,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
     var editingConfig by remember { mutableStateOf<TunnelConfig?>(null) }
     val connected by TunnelState.connected.collectAsState()
     val connecting by TunnelState.connecting.collectAsState()
+    val blocked by TunnelState.blocked.collectAsState()
     var logsEnabled by remember {
         mutableStateOf(Settings.getBool(context, "logsEnabled", false))
             .also { TunnelState.logsEnabled = it.value }
@@ -381,7 +382,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         ActivityResultContracts.RequestPermission(),
     ) { /* connect proceeds regardless */ }
     fun toggleConnection() {
-        if (connected || connecting) {
+        if (connected || connecting || blocked) {
             NexVpnService.stop(context)
             return
         }
@@ -520,6 +521,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                         screen == Tab.Home.name -> HomeScreen(
                             connected = connected,
                             connecting = connecting,
+                            blocked = blocked,
                             selected = selected,
                             onToggleConnection = { toggleConnection() },
                             onOpenConfigs = { tab = Tab.Configs },

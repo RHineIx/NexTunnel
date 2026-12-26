@@ -19,6 +19,9 @@ private val nextLogId = AtomicLong()
 object TunnelState {
     val connected = MutableStateFlow(false)
     val connecting = MutableStateFlow(false)
+    // Kill switch holding the TUN with engines down: traffic is
+    // blocked, not leaked, until reconnect or manual disconnect.
+    val blocked = MutableStateFlow(false)
     val activeName = MutableStateFlow("")
     val logs = MutableStateFlow<List<LogLine>>(emptyList())
     // Logs are opt-in (Settings, default off) to keep the app light:
