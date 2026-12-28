@@ -153,7 +153,7 @@ private fun SplashSequence(replay: Boolean, content: @Composable () -> Unit) {
     // Match the persisted app theme before Home is composed. Once Home is
     // active, its existing theme and system-bar handling own these values.
     val themeMode = remember {
-        runCatching { ThemeMode.valueOf(Settings.getString(context, "themeMode", "System")) }
+        runCatching { ThemeMode.valueOf(Settings.getString(context, "themeMode", tr("System"))) }
             .getOrDefault(ThemeMode.System)
     }
     val dynamicColors = remember { Settings.getBool(context, "dynamicColors", true) }
@@ -316,7 +316,7 @@ private fun PermissionsScreen(onDone: () -> Unit) {
             .statusBarsPadding().padding(horizontal = 20.dp, vertical = 24.dp),
     ) {
         Text(
-            "Permissions",
+            tr("Permissions"),
             color = NexColors.TextPrimary,
             fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
@@ -324,7 +324,7 @@ private fun PermissionsScreen(onDone: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(
             "NexTunnel needs a few permissions to keep your tunnel running. " +
-                "You can change them anytime in Settings.",
+                tr("You can change them anytime in Settings."),
             color = NexColors.TextSecondary,
             fontSize = 14.sp,
             lineHeight = 20.sp,
@@ -333,8 +333,8 @@ private fun PermissionsScreen(onDone: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PermissionRow(
                 icon = R.drawable.ic_tabler_bell,
-                title = "Notifications",
-                desc = "Shows the connection status while the tunnel is on.",
+                title = tr("Notifications"),
+                desc = tr("Shows the connection status while the tunnel is on."),
                 granted = notifGranted,
             ) {
                 if (Build.VERSION.SDK_INT >= 33) {
@@ -343,8 +343,8 @@ private fun PermissionsScreen(onDone: () -> Unit) {
             }
             PermissionRow(
                 icon = R.drawable.ic_tabler_battery_charging,
-                title = "Battery",
-                desc = "Prevents Android from stopping the tunnel to save power.",
+                title = tr("Battery"),
+                desc = tr("Prevents Android from stopping the tunnel to save power."),
                 granted = batteryGranted,
             ) {
                 batteryLauncher.launch(
@@ -358,16 +358,16 @@ private fun PermissionsScreen(onDone: () -> Unit) {
             PermissionRow(
                 icon = R.drawable.ic_tabler_shield,
                 title = "VPN",
-                desc = "Allows NexTunnel to route your traffic through the tunnel.",
+                desc = tr("Allows NexTunnel to route your traffic through the tunnel."),
                 granted = vpnGranted,
             ) {
                 VpnService.prepare(context)?.let { vpnLauncher.launch(it) }
             }
         }
         Spacer(Modifier.weight(1f))
-        PrimaryButton(R.drawable.ic_tabler_check, "Continue") { onDone() }
+        PrimaryButton(R.drawable.ic_tabler_check, tr("Continue")) { onDone() }
         TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
-            Text("Skip for now", color = NexColors.TextSecondary)
+            Text(tr("Skip for now"), color = NexColors.TextSecondary)
         }
     }
 }
@@ -415,13 +415,13 @@ private fun PermissionRow(
         if (granted) {
             Icon(
                 painterResource(R.drawable.ic_tabler_check),
-                contentDescription = "Granted",
+                contentDescription = tr("Granted"),
                 tint = NexColors.Teal,
                 modifier = Modifier.size(22.dp),
             )
         } else {
             TextButton(onClick = onAllow) {
-                Text("Allow", color = NexColors.AccentSoft, fontWeight = FontWeight.SemiBold)
+                Text(tr("Allow"), color = NexColors.AccentSoft, fontWeight = FontWeight.SemiBold)
             }
         }
     }

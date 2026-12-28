@@ -176,11 +176,49 @@ internal fun parseImportText(text: String): List<TunnelConfig> {
     val joined = trimmed.replace(
         Regex("\\n(?!\\s*(nex|vless|vmess|trojan|ss|ssh)://)"), "",
     )
-    return joined.lines().mapNotNull { line ->
+    val direct = joined.lines().mapNotNull { line ->
         val l = line.trim()
         if (l.startsWith("nex://")) app.nextunnel.engine.NexFile.fromLink(l)
         else LinkParser.parse(l)
-    }.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+    }
+    if (direct.isNotEmpty()) {
+        return direct.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+    }
+    // Shared text and .txt files often wrap links in prose (a chat message
+    // shared as-is, comment lines around the links): pull the links out.
+    val extracted = Regex("""(nex|vless|vmess|trojan|ss|ssh)://\S+""")
+        .findAll(joined)
+        .map { it.value.trimEnd(')', ']', '}', '>', '"', '\'', ',', ';') }
+        .mapNotNull { l ->
+            if (l.startsWith("nex://")) app.nextunnel.engine.NexFile.fromLink(l)
+            else LinkParser.parse(l)
+        }.toList()
+    if (extracted.isNotEmpty()) {
+        return extracted.mapIndexed { i, cfg -> cfg.copy(id = System.currentTimeMillis() + i) }
+    }
+    // A base64 subscription blob (the usual .txt config file) decodes to
+    // one link per line.
+    val compact = trimmed.filterNot { it.isWhitespace() }
+    if (compact.length >= 40 && compact.all {
+            it.isLetterOrDigit() || it in "+/=_-"
+        }
+    ) {
+        val decoded = runCatching {
+            String(
+                android.util.Base64.decode(compact, android.util.Base64.DEFAULT),
+                Charsets.UTF_8,
+            )
+        }.recoverCatching {
+            String(
+                android.util.Base64.decode(compact, android.util.Base64.URL_SAFE),
+                Charsets.UTF_8,
+            )
+        }.getOrNull()
+        if (decoded != null && decoded.contains("://")) {
+            return parseImportText(decoded)
+        }
+    }
+    return emptyList()
 }
 
 internal fun parseImportJson(text: String): List<TunnelConfig>? = runCatching {
@@ -236,12 +274,12 @@ internal fun xrayJsonToConfig(root: org.json.JSONObject): TunnelConfig? {
         val base = TunnelConfig(
             id = System.currentTimeMillis(),
             name = root.optString("remarks").ifBlank {
-                ob.optString("tag").ifBlank { "Imported" }
+                ob.optString("tag").ifBlank { tr("Imported") }
             },
             server = "", port = 443, protocol = protocol, security = security,
             network = stream.optString("network", "tcp").ifBlank { "tcp" },
             sni = tls.optString("serverName").ifBlank { reality.optString("serverName") },
-            host = ws.optJSONObject("headers")?.optString("Host")
+            host = ws.optJSONObject("headers")?.optString(tr("Host"))
                 ?.ifBlank { xhttp.optString("host") } ?: xhttp.optString("host"),
             path = ws.optString("path").ifBlank { xhttp.optString("path") },
             serviceName = grpc.optString("serviceName"),
@@ -346,3 +384,15 @@ internal fun saveQrImage(context: android.content.Context, name: String, qr: Bit
 
 /* ---------------- Logs ---------------- */
 
+
+/** Read one opened/shared config file: .nex binary or text/JSON. */
+internal fun readImportFile(
+    context: android.content.Context,
+    uri: android.net.Uri,
+): List<TunnelConfig> = runCatching {
+    val bytes = context.contentResolver.openInputStream(uri)?.use { readBounded(it) }
+        ?: ByteArray(0)
+    if (app.nextunnel.engine.NexFile.isNexFile(bytes))
+        app.nextunnel.engine.NexFile.importAll(bytes)
+    else parseImportText(String(bytes, Charsets.UTF_8))
+}.getOrDefault(emptyList())

@@ -243,12 +243,12 @@ internal fun HomeScreen(
                             .graphicsLayer { scaleX = circleScale; scaleY = circleScale }
                             .clip(CircleShape)
                             .background(NexColors.Circle)
-                            .motionClickable { onToggleConnection() },
+                            .motionClickable(CircleShape) { onToggleConnection() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_tabler_shield_lock),
-                            contentDescription = "Toggle connection",
+                            contentDescription = tr("Toggle connection"),
                             tint = iconTint,
                             modifier = Modifier.size(46.dp),
                         )
@@ -258,10 +258,10 @@ internal fun HomeScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     AnimatedContent(
                         targetState = when {
-                            connected -> "Connected"
-                            blocked -> "Blocked — kill switch"
-                            connecting -> "Connecting…"
-                            else -> "Not connected"
+                            connected -> tr("Connected")
+                            blocked -> tr("Blocked — kill switch")
+                            connecting -> tr("Connecting…")
+                            else -> tr("Not connected")
                         },
                         transitionSpec = {
                             (fadeIn(tween(200, easing = NexMotionEasing)) + scaleIn(tween(200, easing = NexMotionEasing), 0.98f))
@@ -277,8 +277,8 @@ internal fun HomeScreen(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        selected?.let { when { it.locked -> "Locked"; it.expired -> "Expired"; else -> "${it.protocol.label} · ${it.detail}" } }
-                            ?: "Add a config to get started",
+                        selected?.let { when { it.locked -> tr("Locked"); it.expired -> tr("Expired"); else -> "${it.protocol.label} · ${it.detail}" } }
+                            ?: tr("Add a config to get started"),
                         fontSize = 13.sp, color = NexColors.TextSecondary,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -307,10 +307,10 @@ internal fun HomeScreen(
                 Spacer(Modifier.size(10.dp))
                 Text(
                     when {
-                        connected -> "Disconnect"
-                        connecting -> "Cancel"
-                        selected == null -> "Add a config first"
-                        else -> "Connect"
+                        connected -> tr("Disconnect")
+                        connecting -> tr("Cancel")
+                        selected == null -> tr("Add a config first")
+                        else -> tr("Connect")
                     },
                     fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                 )
@@ -326,7 +326,7 @@ internal fun HomeScreen(
                     .cardEntrance(1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
-                    .motionClickable { onOpenConfigs() }
+                    .motionClickable(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) { onOpenConfigs() }
                     .padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -347,7 +347,7 @@ internal fun HomeScreen(
                         if (selected.locked) {
                             Spacer(Modifier.size(6.dp))
                             Icon(
-                                painterResource(R.drawable.ic_tabler_lock), "Locked",
+                                painterResource(R.drawable.ic_tabler_lock), tr("Locked"),
                                 tint = NexColors.TextSecondary, modifier = Modifier.size(14.dp),
                             )
                         }
@@ -383,14 +383,14 @@ internal fun HomeScreen(
                     tint = NexColors.TextSecondary, modifier = Modifier.size(40.dp),
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("No configs yet", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("No configs yet"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(modifier = Modifier.weight(1f)) {
-                        PrimaryButton(R.drawable.ic_tabler_plus, "New config", onAddConfig)
+                        PrimaryButton(R.drawable.ic_tabler_plus, tr("New config"), onAddConfig)
                     }
                     Box(modifier = Modifier.weight(1f)) {
-                        SecondaryButton(R.drawable.ic_tabler_link, "Import", onOpenConfigs)
+                        SecondaryButton(R.drawable.ic_tabler_link, tr("Import"), onOpenConfigs)
                     }
                 }
             }

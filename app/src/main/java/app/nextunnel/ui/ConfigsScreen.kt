@@ -247,14 +247,14 @@ internal fun ConfigsScreen(
                 )
                 val message = when {
                     totalAdded > 0 && failed + oldV1 == 0 ->
-                        "Imported $totalAdded config(s)"
+                        trf("Imported %s config(s)", totalAdded)
                     totalAdded > 0 ->
                         "Imported $totalAdded config(s), ${failed + oldV1} file(s) failed"
                     duplicates > 0 && failed + oldV1 == 0 ->
-                        "All selected configs already exist"
+                        tr("All selected configs already exist")
                     oldV1 > 0 && failed == 0 ->
-                        "Old .nex v1 file: convert it to v2 first"
-                    else -> "No valid config found in file"
+                        tr("Old .nex v1 file: convert it to v2 first")
+                    else -> tr("No valid config found in file")
                 }
                 android.widget.Toast.makeText(
                     context, message, android.widget.Toast.LENGTH_LONG,
@@ -288,13 +288,13 @@ internal fun ConfigsScreen(
                 if (parsed.isNotEmpty()) {
                     val added = onImport(parsed)
                     if (added > 0) android.widget.Toast.makeText(
-                        context, "Imported $added config(s)",
+                        context, trf("Imported %s config(s)", added),
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 } else {
                     TunnelState.log("ERROR", "QR import: no valid config in image")
                     android.widget.Toast.makeText(
-                        context, "No valid config found in QR image",
+                        context, tr("No valid config found in QR image"),
                         android.widget.Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -308,12 +308,12 @@ internal fun ConfigsScreen(
             properties = DialogProperties(decorFitsSystemWindows = false),
             onDismissRequest = { importOpen = false },
             containerColor = NexColors.Surface,
-            title = { Text("Import link(s)") },
+            title = { Text(tr("Import link(s)")) },
             text = {
                 DialogInputScope {
                 Column {
                     Text(
-                        "Paste one or more nex:// vless:// vmess:// trojan:// ss:// ssh:// links, one per line.",
+                        tr("Paste one or more nex:// vless:// vmess:// trojan:// ss:// ssh:// links, one per line."),
                         fontSize = 13.sp, color = NexColors.TextSecondary,
                     )
                     Spacer(Modifier.height(12.dp))
@@ -329,7 +329,7 @@ internal fun ConfigsScreen(
                     )
                     if (importError.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(importError, color = Color(0xFFF87171), fontSize = 12.sp)
+                        Text(importError, color = NexColors.Danger, fontSize = 12.sp)
                     }
                 }
                 }
@@ -342,13 +342,13 @@ internal fun ConfigsScreen(
                             importOpen = false
                             onImport(parsed)
                             importText = ""
-                        } else importError = "Could not parse any link."
+                        } else importError = tr("Could not parse any link.")
                     }
-                }) { Text("Import", color = NexColors.AccentSoft) }
+                }) { Text(tr("Import"), color = NexColors.AccentSoft) }
             },
             dismissButton = {
                 TextButton(enabled = importOpen, onClick = { importOpen = false }) {
-                    Text("Cancel", color = NexColors.TextSecondary)
+                    Text(tr("Cancel"), color = NexColors.TextSecondary)
                 }
             },
         )
@@ -359,7 +359,7 @@ internal fun ConfigsScreen(
             modifier = motion,
             onDismissRequest = { deleteTarget = null },
             containerColor = NexColors.Surface,
-            title = { Text("Delete config?") },
+            title = { Text(tr("Delete config?")) },
             text = { Text(target.name, color = NexColors.TextSecondary) },
             confirmButton = {
                 TextButton(enabled = deleteTarget != null, onClick = {
@@ -368,12 +368,12 @@ internal fun ConfigsScreen(
                         onDelete(target)
                     }
                 }) {
-                    Text("Delete", color = Color(0xFFF87171))
+                    Text(tr("Delete"), color = NexColors.Danger)
                 }
             },
             dismissButton = {
                 TextButton(enabled = deleteTarget != null, onClick = { deleteTarget = null }) {
-                    Text("Cancel", color = NexColors.TextSecondary)
+                    Text(tr("Cancel"), color = NexColors.TextSecondary)
                 }
             },
         )
@@ -391,13 +391,13 @@ internal fun ConfigsScreen(
                 if (parsed.isNotEmpty()) {
                     val added = onImport(parsed)
                     if (added > 0) android.widget.Toast.makeText(
-                        context, "Imported $added config(s)",
+                        context, trf("Imported %s config(s)", added),
                         android.widget.Toast.LENGTH_SHORT,
                     ).show()
                 } else {
                     TunnelState.log("ERROR", "QR scan: no valid config in code")
                     android.widget.Toast.makeText(
-                        context, "No valid config found in QR code",
+                        context, tr("No valid config found in QR code"),
                         android.widget.Toast.LENGTH_LONG,
                     ).show()
                 }
@@ -420,7 +420,7 @@ internal fun ConfigsScreen(
                     if (qrBitmap != null) {
                         Image(
                             bitmap = qrBitmap.asImageBitmap(),
-                            contentDescription = "Config QR code",
+                            contentDescription = tr("Config QR code"),
                             modifier = Modifier.size(240.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.White)
@@ -430,11 +430,11 @@ internal fun ConfigsScreen(
                     Spacer(Modifier.height(12.dp))
                     Text(link.take(64) + "…", fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 2)
                     Spacer(Modifier.height(14.dp))
-                    SecondaryButton(R.drawable.ic_tabler_download, "Save image") {
+                    SecondaryButton(R.drawable.ic_tabler_download, tr("Save image")) {
                         if (qrBitmap != null && saveQrImage(context, target.name, qrBitmap)) {
-                            TunnelState.log("INFO", "QR image saved to Pictures/NexTunnel")
+                            TunnelState.log("INFO", tr("QR image saved to Pictures/NexTunnel"))
                         } else {
-                            TunnelState.log("ERROR", "QR image save failed")
+                            TunnelState.log("ERROR", tr("QR image save failed"))
                         }
                         qrTarget = null
                     }
@@ -446,26 +446,26 @@ internal fun ConfigsScreen(
                         qrTarget = null
                         copySensitiveLink(context, link)
                     }
-                }) { Text("Copy link", color = NexColors.AccentSoft) }
+                }) { Text(tr("Copy link"), color = NexColors.AccentSoft) }
             },
             dismissButton = {
                 TextButton(enabled = qrTarget != null, onClick = { qrTarget = null }) {
-                    Text("Close", color = NexColors.TextSecondary)
+                    Text(tr("Close"), color = NexColors.TextSecondary)
                 }
             },
         )
     }
 
-    GlassScrollPage(header = { ScreenTitle("Configs") }) {
+    GlassScrollPage(header = { ScreenTitle(tr("Configs")) }) {
         Row(modifier = Modifier.cardEntrance(0), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            ImportAction(R.drawable.ic_tabler_link, "Link", Modifier.weight(1f)) { importOpen = true }
-            ImportAction(R.drawable.ic_tabler_scan, "Scan QR", Modifier.weight(1f)) {
+            ImportAction(R.drawable.ic_tabler_link, tr("Link"), Modifier.weight(1f)) { importOpen = true }
+            ImportAction(R.drawable.ic_tabler_scan, tr("Scan QR"), Modifier.weight(1f)) {
                 scanOpen = true
             }
-            ImportAction(R.drawable.ic_tabler_qrcode, "QR image", Modifier.weight(1f)) {
+            ImportAction(R.drawable.ic_tabler_qrcode, tr("QR image"), Modifier.weight(1f)) {
                 qrImageLauncher.launch("image/*")
             }
-            ImportAction(R.drawable.ic_tabler_file_import, "File", Modifier.weight(1f)) {
+            ImportAction(R.drawable.ic_tabler_file_import, tr("File"), Modifier.weight(1f)) {
                 fileLauncher.launch(arrayOf("*/*"))
             }
         }
@@ -486,7 +486,7 @@ internal fun ConfigsScreen(
                     tint = NexColors.TextSecondary, modifier = Modifier.size(44.dp),
                 )
                 Spacer(Modifier.height(12.dp))
-                Text("No configs", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(tr("No configs"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -504,7 +504,7 @@ internal fun ConfigsScreen(
                         if (isSelected) NexColors.AccentSoft else Color.Transparent,
                         RoundedCornerShape(24.dp),
                     )
-                    .motionClickable { onSelect(config) }
+                    .motionClickable(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) { onSelect(config) }
                     .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -528,7 +528,7 @@ internal fun ConfigsScreen(
                             if (config.locked) {
                                 Spacer(Modifier.size(6.dp))
                                 Icon(
-                                    painterResource(R.drawable.ic_tabler_lock), "Locked",
+                                    painterResource(R.drawable.ic_tabler_lock), tr("Locked"),
                                     tint = NexColors.TextSecondary, modifier = Modifier.size(14.dp),
                                 )
                             }
@@ -562,30 +562,30 @@ internal fun ConfigsScreen(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (Settings.getBool(context, "pingEnabled", true)) {
-                        ActionIcon(R.drawable.ic_tabler_gauge, "Ping") { ping(config) }
+                        ActionIcon(R.drawable.ic_tabler_gauge, tr("Ping")) { ping(config) }
                     }
                     if (!config.locked) {
-                        ActionIcon(R.drawable.ic_tabler_pencil, "Edit") { onEdit(config) }
-                        ActionIcon(R.drawable.ic_tabler_copy, "Duplicate") {
+                        ActionIcon(R.drawable.ic_tabler_pencil, tr("Edit")) { onEdit(config) }
+                        ActionIcon(R.drawable.ic_tabler_copy, tr("Duplicate")) {
                             onDuplicate(config.copy(
                                 id = System.currentTimeMillis(),
                                 name = config.name + " copy",
                             ))
                         }
-                        ActionIcon(R.drawable.ic_tabler_share_2, "Copy link") {
+                        ActionIcon(R.drawable.ic_tabler_share_2, tr("Copy link")) {
                             copySensitiveLink(context, app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt))
                             TunnelState.log("INFO", "Link copied: ${config.name}")
                         }
                         ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
                     }
                     Spacer(Modifier.weight(1f))
-                    ActionIcon(R.drawable.ic_tabler_trash, "Delete") { deleteTarget = config }
+                    ActionIcon(R.drawable.ic_tabler_trash, tr("Delete")) { deleteTarget = config }
                 }
             }
             Spacer(Modifier.height(12.dp))
         }
 
-        PrimaryButton(R.drawable.ic_tabler_plus, "Add manually", Modifier.cardEntrance(configs.size.coerceAtLeast(1) + 1), onAdd)
+        PrimaryButton(R.drawable.ic_tabler_plus, tr("Add manually"), Modifier.cardEntrance(configs.size.coerceAtLeast(1) + 1), onAdd)
         Spacer(Modifier.height(18.dp))
     }
 }
@@ -595,7 +595,7 @@ internal fun ConfigsScreen(
  * out of clipboard history/preview UI.
  */
 internal fun copySensitiveLink(context: android.content.Context, link: String) {
-    val clip = android.content.ClipData.newPlainText("NexTunnel config", link)
+    val clip = android.content.ClipData.newPlainText(tr("NexTunnel config"), link)
     if (android.os.Build.VERSION.SDK_INT >= 33) {
         clip.description.extras = android.os.PersistableBundle().apply {
             putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
@@ -611,7 +611,7 @@ internal fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Un
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(NexColors.SurfaceVariant)
-            .motionClickable { onClick() }
+            .motionClickable(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)) { onClick() }
             .padding(9.dp),
     ) {
         Icon(painterResource(icon), label, tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp))

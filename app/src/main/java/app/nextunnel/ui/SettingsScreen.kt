@@ -78,6 +78,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -201,9 +203,9 @@ internal fun SettingsScreen(
         return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
     }
     val portError = if (localPort.toIntOrNull() in 1024..65535) ""
-        else "Port must be 1024–65535"
-    val dns1Error = if (validDns(dns1)) "" else "Enter an IPv4 address or https:// DoH URL"
-    val dns2Error = if (validDns(dns2)) "" else "Enter an IPv4 address or https:// DoH URL"
+        else tr("Port must be 1024–65535")
+    val dns1Error = if (validDns(dns1)) "" else tr("Enter an IPv4 address or https:// DoH URL")
+    val dns2Error = if (validDns(dns2)) "" else tr("Enter an IPv4 address or https:// DoH URL")
     val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
     val currentVersion = remember {
         runCatching {
@@ -211,53 +213,119 @@ internal fun SettingsScreen(
         }.getOrNull() ?: "0.0.0"
     }
 
-    GlassScrollPage(header = { ScreenTitle("Settings") }) {
-        SectionCard("Appearance", entranceIndex = 0) {
+    GlassScrollPage(header = { ScreenTitle(tr("Settings")) }) {
+        SectionCard(tr("Appearance"), entranceIndex = 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
                     ThemeOption(
-                        R.drawable.ic_tabler_device_desktop, "System",
+                        R.drawable.ic_tabler_device_desktop, tr("System"),
                         themeMode == ThemeMode.System,
                     ) { onThemeMode(ThemeMode.System) }
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     ThemeOption(
-                        R.drawable.ic_tabler_sun, "Light",
+                        R.drawable.ic_tabler_sun, tr("Light"),
                         themeMode == ThemeMode.Light,
                     ) { onThemeMode(ThemeMode.Light) }
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     ThemeOption(
-                        R.drawable.ic_tabler_moon, "Dark",
+                        R.drawable.ic_tabler_moon, tr("Dark"),
                         themeMode == ThemeMode.Dark,
                     ) { onThemeMode(ThemeMode.Dark) }
                 }
             }
-            ToggleRow("Dynamic colors", dynamicColors, "Match colors to your wallpaper", R.drawable.ic_tabler_palette) { onDynamicColors(it) }
+            ToggleRow(tr("Dynamic colors"), dynamicColors, tr("Match colors to your wallpaper"), R.drawable.ic_tabler_palette) { onDynamicColors(it) }
+            var languageMenu by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(top = 10.dp)
+                    .softClickable { languageMenu = true }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_tabler_language), null,
+                    tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    tr("Language"), fontSize = 15.sp, color = NexColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                Box {
+                    Row(
+                        modifier = Modifier.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            when (I18n.choice) {
+                                "ar" -> tr("Arabic")
+                                "en" -> tr("English")
+                                else -> tr("System")
+                            },
+                            fontSize = 13.5.sp, color = NexColors.TextSecondary,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            painterResource(R.drawable.ic_tabler_chevron_down), null,
+                            tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = languageMenu,
+                        onDismissRequest = { languageMenu = false },
+                        shape = RoundedCornerShape(18.dp),
+                        containerColor = NexColors.Surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 12.dp,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, NexColors.Border),
+                    ) {
+                        listOf("system" to tr("System"), "en" to tr("English"), "ar" to tr("Arabic"))
+                            .forEach { (value, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label, fontSize = 14.5.sp) },
+                                    onClick = {
+                                        I18n.set(context, value)
+                                        languageMenu = false
+                                    },
+                                    trailingIcon = if (I18n.choice == value) {
+                                        {
+                                            Icon(
+                                                painterResource(R.drawable.ic_tabler_check), null,
+                                                tint = NexColors.Accent, modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else null,
+                                )
+                            }
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Connection", entranceIndex = 1) {
-            NexField("LOCAL SOCKS PORT", localPort, { value ->
+        SectionCard(tr("Connection"), entranceIndex = 1) {
+            NexField(tr("LOCAL SOCKS PORT"), localPort, { value ->
                 localPort = value.filter(Char::isDigit).take(5)
                 localPort.toIntOrNull()?.let {
                     if (it in 1024..65535) Settings.putInt(context, "localPort", it)
                 }
             }, KeyboardType.Number, error = portError)
-            ToggleRow("Auto reconnect", autoReconnect, "Reconnect automatically if the tunnel drops", R.drawable.ic_tabler_refresh) {
+            ToggleRow(tr("Auto reconnect"), autoReconnect, tr("Reconnect automatically if the tunnel drops"), R.drawable.ic_tabler_refresh) {
                 autoReconnect = it; Settings.putBool(context, "autoReconnect", it)
             }
-            ToggleRow("Kill switch", killSwitch, "Block traffic if the tunnel drops", R.drawable.ic_tabler_shield_lock) {
+            ToggleRow(tr("Kill switch"), killSwitch, tr("Block traffic if the tunnel drops"), R.drawable.ic_tabler_shield_lock) {
                 killSwitch = it; Settings.putBool(context, "killSwitch", it)
             }
             // Always-on is the system half of the kill switch: only
             // relevant while it is on. Process death / system revoke
             // cannot be covered from inside the app; Android's
-            // Always-on VPN + "Block connections without VPN" is
+            // Always-on VPN + tr("Block connections without VPN") is
             // the only full cover.
             AnimatedVisibility(visible = killSwitch) {
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .clickable {
+                    .softClickable {
                         runCatching {
                             context.startActivity(
                                 Intent("android.net.vpn.SETTINGS")
@@ -274,9 +342,9 @@ internal fun SettingsScreen(
                 )
                 Spacer(Modifier.size(13.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Always-on VPN (system)", fontSize = 15.sp)
+                    Text(tr("Always-on VPN (system)"), fontSize = 15.sp)
                     Text(
-                        "Also enable “Block connections without VPN” for full cover",
+                        tr("Also enable “Block connections without VPN” for full cover"),
                         fontSize = 12.sp, color = NexColors.TextSecondary,
                     )
                 }
@@ -286,19 +354,19 @@ internal fun SettingsScreen(
                 )
             }
             }
-            ToggleRow("Ping", pingEnabled, "Show direct latency on config cards", R.drawable.ic_tabler_gauge) {
+            ToggleRow(tr("Ping"), pingEnabled, tr("Show direct latency on config cards"), R.drawable.ic_tabler_gauge) {
                 pingEnabled = it; Settings.putBool(context, "pingEnabled", it)
             }
-            ToggleRow("Check UDP after connect", checkUdp, "Verify UDP works through the tunnel", R.drawable.ic_tabler_activity) {
+            ToggleRow(tr("Check UDP after connect"), checkUdp, tr("Verify UDP works through the tunnel"), R.drawable.ic_tabler_activity) {
                 checkUdp = it; Settings.putBool(context, "checkUdp", it)
             }
-            ToggleRow("Start after device reboot", startOnBoot, "Connect automatically after restarting", R.drawable.ic_tabler_power) {
+            ToggleRow(tr("Start after device reboot"), startOnBoot, tr("Connect automatically after restarting"), R.drawable.ic_tabler_power) {
                 startOnBoot = it; Settings.putBool(context, "startOnBoot", it)
             }
-            ToggleRow("Logs", logsEnabled, "Keep a live connection log", R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
+            ToggleRow(tr("Logs"), logsEnabled, tr("Keep a live connection log"), R.drawable.ic_tabler_terminal_2) { onLogsEnabled(it) }
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .clickable { SplashReplay.trigger++ }
+                    .softClickable { SplashReplay.trigger++ }
                     .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -308,9 +376,9 @@ internal fun SettingsScreen(
                 )
                 Spacer(Modifier.size(13.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Replay splash & permissions", fontSize = 15.sp)
+                    Text(tr("Replay splash & permissions"), fontSize = 15.sp)
                     Text(
-                        "Show the welcome and permissions again",
+                        tr("Show the welcome and permissions again"),
                         fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     )
                 }
@@ -332,7 +400,7 @@ internal fun SettingsScreen(
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
-            ToggleRow("Ignore battery optimizations", batteryExempt, "Keep the tunnel alive in the background", R.drawable.ic_tabler_battery_charging) {
+            ToggleRow(tr("Ignore battery optimizations"), batteryExempt, tr("Keep the tunnel alive in the background"), R.drawable.ic_tabler_battery_charging) {
                 if (!batteryExempt) {
                     runCatching {
                         context.startActivity(
@@ -347,18 +415,18 @@ internal fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
         SectionCard("DNS", entranceIndex = 2) {
-            NexField("PRIMARY DNS", dns1, {
+            NexField(tr("PRIMARY DNS"), dns1, {
                 dns1 = it
                 if (validDns(it)) Settings.putString(context, "dns1", it.trim())
             }, error = dns1Error)
-            NexField("SECONDARY DNS", dns2, {
+            NexField(tr("SECONDARY DNS"), dns2, {
                 dns2 = it
                 if (validDns(it)) Settings.putString(context, "dns2", it.trim())
             }, error = dns2Error)
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Per-app proxy", entranceIndex = 3) {
-            ToggleRow("Only selected apps use the tunnel", perApp, "Other apps connect directly", R.drawable.ic_tabler_apps) {
+        SectionCard(tr("Per-app proxy"), entranceIndex = 3) {
+            ToggleRow(tr("Only selected apps use the tunnel"), perApp, tr("Other apps connect directly"), R.drawable.ic_tabler_apps) {
                 perApp = it; Settings.putBool(context, "perApp", it)
             }
             Row(
@@ -372,13 +440,13 @@ internal fun SettingsScreen(
             ) {
                 Icon(painterResource(R.drawable.ic_tabler_apps), null, tint = NexColors.AccentSoft, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.size(13.dp))
-                Text("Select apps", fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Text("$perAppCount selected", fontSize = 12.5.sp, color = NexColors.TextSecondary)
+                Text(tr("Select apps"), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text(trf("%s selected", perAppCount), fontSize = 12.5.sp, color = NexColors.TextSecondary)
                 Icon(painterResource(R.drawable.ic_tabler_chevron_right), null, tint = NexColors.TextSecondary, modifier = Modifier.size(19.dp))
             }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("Updates", entranceIndex = 4) {
+        SectionCard(tr("Updates"), entranceIndex = 4) {
             var autoUpdate by remember {
                 mutableStateOf(Settings.getBool(context, "autoUpdateCheck", true))
             }
@@ -386,7 +454,7 @@ internal fun SettingsScreen(
             var checking by remember { mutableStateOf(false) }
             var downloadProgress by remember { mutableStateOf(-1) }
             var downloadId by remember { mutableStateOf(-1L) }
-            ToggleRow("Automatic updates", autoUpdate, icon = R.drawable.ic_tabler_refresh) {
+            ToggleRow(tr("Automatic updates"), autoUpdate, icon = R.drawable.ic_tabler_refresh) {
                 autoUpdate = it; Settings.putBool(context, "autoUpdateCheck", it)
             }
             AnimatedVisibility(
@@ -407,7 +475,7 @@ internal fun SettingsScreen(
                     Spacer(Modifier.size(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Update available",
+                            tr("Update available"),
                             fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
                             color = NexColors.TextPrimary,
                         )
@@ -435,7 +503,7 @@ internal fun SettingsScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Downloading… $downloadProgress%",
+                        trf("Downloading… %s%%", downloadProgress),
                         fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     )
                 }
@@ -445,7 +513,7 @@ internal fun SettingsScreen(
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_refresh, if (checking) "Checking…" else "Check now") {
+                    SecondaryButton(R.drawable.ic_tabler_refresh, if (checking) tr("Checking…") else tr("Check now")) {
                         if (!checking) {
                             checking = true; updateStatus = ""
                             scope.launch {
@@ -458,9 +526,9 @@ internal fun SettingsScreen(
                                     // clears when the release is gone/up to date.
                                     onUpdateFound(info)
                                     if (info == null) {
-                                        updateStatus = "You are on the latest version (v$currentVersion)"
+                                        updateStatus = trf("You are on the latest version (v%s)", currentVersion)
                                     }
-                                }.onFailure { updateStatus = "Check failed — no connection?" }
+                                }.onFailure { updateStatus = tr("Check failed — no connection?") }
                             }
                         }
                     }
@@ -470,7 +538,7 @@ internal fun SettingsScreen(
                         PrimaryButton(
                             if (downloadProgress >= 0) R.drawable.ic_tabler_x
                             else R.drawable.ic_tabler_download,
-                            if (downloadProgress >= 0) "Cancel" else "Download now",
+                            if (downloadProgress >= 0) tr("Cancel") else tr("Download now"),
                         ) {
                             if (downloadProgress >= 0) {
                                 if (downloadId >= 0) {
@@ -479,7 +547,7 @@ internal fun SettingsScreen(
                                 }
                                 downloadId = -1L
                                 downloadProgress = -1
-                                updateStatus = "Download cancelled"
+                                updateStatus = tr("Download cancelled")
                             } else {
                                 updateStatus = ""
                                 if (updateInfo.apkUrl.isEmpty()) {
@@ -496,7 +564,7 @@ internal fun SettingsScreen(
                                         }
                                         if (id == null) {
                                             downloadProgress = -1
-                                            updateStatus = "Download failed — check your connection and retry"
+                                            updateStatus = tr("Download failed — check your connection and retry")
                                         } else {
                                             while (downloadProgress >= 0) {
                                                 val pct = withContext(Dispatchers.IO) {
@@ -508,7 +576,7 @@ internal fun SettingsScreen(
                                                         if (!UpdateManager.installDownloaded(context, id)) {
                                                             updateStatus =
                                                                 UpdateManager.downloadError(id)
-                                                                    ?: "Install failed — try downloading again"
+                                                                    ?: tr("Install failed — try downloading again")
                                                         }
                                                         break
                                                     }
@@ -516,7 +584,7 @@ internal fun SettingsScreen(
                                                         downloadProgress = -1
                                                         updateStatus =
                                                             UpdateManager.downloadError(id)
-                                                                ?: "Download failed — check your connection and retry"
+                                                                ?: tr("Download failed — check your connection and retry")
                                                         break
                                                     }
                                                     pct >= 0 -> downloadProgress = pct
@@ -537,7 +605,7 @@ internal fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        SectionCard("About", entranceIndex = 5) {
+        SectionCard(tr("About"), entranceIndex = 5) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -600,7 +668,7 @@ internal fun SettingsScreen(
         }
         Spacer(Modifier.height(20.dp))
         Text(
-            "Version $currentVersion",
+            trf("Version %s", currentVersion),
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.align(Alignment.CenterHorizontally).cardEntrance(4),
         )

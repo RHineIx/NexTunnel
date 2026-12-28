@@ -208,11 +208,11 @@ internal fun PerAppPicker(onBack: () -> Unit) {
     ) {
         RegisterPageHeader {
         CompactScreenTitle(
-            title = "Select apps",
+            title = tr("Select apps"),
             sideWidth = 48.dp,
             leading = {
                 IconButton(onClick = onBack) {
-                    Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                    Icon(painterResource(R.drawable.ic_tabler_x), tr("Back"), tint = NexColors.TextSecondary)
                 }
             },
             trailing = {
@@ -220,7 +220,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
                         Icon(
-                            painterResource(R.drawable.ic_tabler_dots_vertical), "More",
+                            painterResource(R.drawable.ic_tabler_dots_vertical), tr("More"),
                             tint = NexColors.TextSecondary,
                         )
                     }
@@ -237,12 +237,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                     ) {
                         Row(
                             modifier = Modifier
-                                .clickable(
-                                    interactionSource = remember {
-                                        androidx.compose.foundation.interaction.MutableInteractionSource()
-                                    },
-                                    indication = null,
-                                ) {
+                                .softClickable {
                                     showSystem = !showSystem
                                     Settings.putBool(context, "perAppShowSystem", showSystem)
                                 }
@@ -250,7 +245,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Show system apps", fontSize = 14.5.sp,
+                                tr("Show system apps"), fontSize = 14.5.sp,
                                 color = NexColors.TextPrimary,
                             )
                             Spacer(Modifier.size(28.dp))
@@ -293,14 +288,14 @@ internal fun PerAppPicker(onBack: () -> Unit) {
         Spacer(Modifier.height(CompactHeaderHeight))
         Spacer(Modifier.height(10.dp))
         Text(
-            "${selected.size} selected · applied on next connect",
+            trf("%s selected · applied on next connect", selected.size),
             fontSize = 12.sp, color = NexColors.TextSecondary,
             modifier = Modifier.cardEntrance(0),
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
-            placeholder = { Text("Search apps", color = NexColors.TextSecondary) },
+            placeholder = { Text(tr("Search apps"), color = NexColors.TextSecondary) },
             leadingIcon = {
                 Icon(painterResource(R.drawable.ic_tabler_search), null, tint = NexColors.TextSecondary, modifier = Modifier.size(21.dp))
             },

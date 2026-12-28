@@ -14,6 +14,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -48,15 +50,34 @@ internal fun pageMotion(forward: Boolean): ContentTransform {
         )
 }
 
+/** One touch style app-wide: soft tinted ripple + tiny press scale. */
+@Composable
+internal fun Modifier.softClickable(
+    shape: androidx.compose.ui.graphics.Shape =
+        androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+    onClick: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return this
+        .clip(shape)
+        .pressFeedback(source)
+        .clickable(
+            interactionSource = source,
+            indication = androidx.compose.material3.ripple(
+                color = NexColors.AccentSoft.copy(alpha = 0.35f),
+            ),
+            onClick = onClick,
+        )
+}
+
 /** Reuse the existing ripple; add a tiny, non-layout-changing press response. */
 @Composable
-internal fun Modifier.motionClickable(onClick: () -> Unit): Modifier {
-    val source = remember { MutableInteractionSource() }
-    return this.pressFeedback(source).clickable(
-        interactionSource = source,
-        indication = LocalIndication.current,
-        onClick = onClick,
-    )
+internal fun Modifier.motionClickable(
+    shape: androidx.compose.ui.graphics.Shape =
+        androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+    onClick: () -> Unit,
+): Modifier {
+    return softClickable(shape = shape, onClick = onClick)
 }
 
 @Composable

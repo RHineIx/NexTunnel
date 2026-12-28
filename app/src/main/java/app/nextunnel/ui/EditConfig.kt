@@ -187,27 +187,27 @@ fun EditConfigScreen(
     }
 
     fun validate(): String {
-        if (server.isBlank()) return "Server is required."
+        if (server.isBlank()) return tr("Server is required.")
         val p = port.toIntOrNull()
-        if (p == null || p !in 1..65535) return "Port must be 1–65535."
+        if (p == null || p !in 1..65535) return tr("Port must be 1–65535.")
         when (protocol) {
             Protocol.VLESS, Protocol.VMESS -> {
-                if (uuid.isBlank()) return "UUID is required."
+                if (uuid.isBlank()) return tr("UUID is required.")
                 runCatching { UUID.fromString(uuid.trim()) }
-                    .onFailure { return "UUID format is invalid." }
+                    .onFailure { return tr("UUID format is invalid.") }
             }
             Protocol.TROJAN, Protocol.SHADOWSOCKS ->
-                if (password.isBlank()) return "Password is required."
+                if (password.isBlank()) return tr("Password is required.")
             Protocol.SSH, Protocol.SSH_DNSTT -> {
-                if (username.isBlank()) return "SSH username is required."
+                if (username.isBlank()) return tr("SSH username is required.")
                 if (password.isBlank() && privateKey.isBlank())
-                    return "SSH password or private key is required."
+                    return tr("SSH password or private key is required.")
             }
         }
         if (!isSsh && security == Security.REALITY && publicKey.isBlank())
-            return "Reality public key (pbk) is required."
+            return tr("Reality public key (pbk) is required.")
         if (protocol == Protocol.SSH_DNSTT && (dnsttDomain.isBlank() || dnsttPubKey.isBlank()))
-            return "DNSTT domain and public key are required."
+            return tr("DNSTT domain and public key are required.")
         return ""
     }
 
@@ -224,18 +224,21 @@ fun EditConfigScreen(
         else -> nexExpiryMs
     }
     fun nexExpiryLabel(): String = when {
-        nexDurationMin > 0 -> "Expires " + when {
-            nexDurationMin < 60 -> "${nexDurationMin} min after export"
-            nexDurationMin % 1440L == 0L -> "${nexDurationMin / 1440} day(s) after export"
-            nexDurationMin % 60L == 0L -> "${nexDurationMin / 60} hour(s) after export"
-            else -> "${nexDurationMin / 60}h ${nexDurationMin % 60}m after export"
-        }
-        nexExpiryMs > 0 -> "Expires " + java.text.SimpleDateFormat(
+        nexDurationMin > 0 -> trf(
+            "Expires %s after export",
+            when {
+                nexDurationMin < 60 -> trf("%s min", nexDurationMin)
+                nexDurationMin % 1440L == 0L -> trf("%s day(s)", nexDurationMin / 1440)
+                nexDurationMin % 60L == 0L -> trf("%s hour(s)", nexDurationMin / 60)
+                else -> "${nexDurationMin / 60}h ${nexDurationMin % 60}m"
+            },
+        )
+        nexExpiryMs > 0 -> tr("expires") + " " + java.text.SimpleDateFormat(
             "yyyy-MM-dd HH:mm", java.util.Locale.US,
         ).format(java.util.Date(nexExpiryMs)) +
             if (nexExpiryMs > System.currentTimeMillis())
-                " · in " + remainingLabel(nexExpiryMs) else " · already passed"
-        else -> "Never expires"
+                " · " + tr("in") + " " + remainingLabel(nexExpiryMs) else " · " + tr("already passed")
+        else -> tr("Never expires")
     }
     val exportNexLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -262,7 +265,7 @@ fun EditConfigScreen(
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { showDatePicker = false }) {
-                    Text("Cancel", color = NexColors.TextSecondary)
+                    Text(tr("Cancel"), color = NexColors.TextSecondary)
                 }
             },
         ) { androidx.compose.material3.DatePicker(state = dateState) }
@@ -294,7 +297,7 @@ fun EditConfigScreen(
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { showTimePicker = false }) {
-                    Text("Cancel", color = NexColors.TextSecondary)
+                    Text(tr("Cancel"), color = NexColors.TextSecondary)
                 }
             },
             text = { androidx.compose.material3.TimePicker(state = timeState) },
@@ -304,11 +307,11 @@ fun EditConfigScreen(
     GlassScrollPage(
         header = {
             CompactScreenTitle(
-                title = if (initial == null) "New config" else "Edit config",
+                title = if (initial == null) tr("New config") else tr("Edit config"),
                 sideWidth = 48.dp,
                 leading = {
                     IconButton(onClick = onBack) {
-                        Icon(painterResource(R.drawable.ic_tabler_x), "Back", tint = NexColors.TextSecondary)
+                        Icon(painterResource(R.drawable.ic_tabler_x), tr("Back"), tint = NexColors.TextSecondary)
                     }
                 },
             )
@@ -333,86 +336,86 @@ fun EditConfigScreen(
         }
         Spacer(Modifier.height(16.dp))
 
-        SectionCard("Server", entranceIndex = 0) {
-            NexField("NAME", name, { name = it })
-            NexField("SERVER / ADDRESS", server, { server = it })
-            NexField("PORT", port, { port = it.filter(Char::isDigit) }, KeyboardType.Number)
+        SectionCard(tr("Server"), entranceIndex = 0) {
+            NexField(tr("NAME"), name, { name = it })
+            NexField(tr("SERVER / ADDRESS"), server, { server = it })
+            NexField(tr("PORT"), port, { port = it.filter(Char::isDigit) }, KeyboardType.Number)
         }
         Spacer(Modifier.height(14.dp))
 
-        SectionCard("Credentials", entranceIndex = 1) {
+        SectionCard(tr("Credentials"), entranceIndex = 1) {
             when (protocol) {
                 Protocol.VLESS, Protocol.VMESS -> {
                     NexField("UUID", uuid, { uuid = it })
                     if (protocol == Protocol.VMESS) {
                         NexField("ALTER ID", alterId, { alterId = it.filter(Char::isDigit) }, KeyboardType.Number)
                         DropdownRow(
-                            "ENCRYPTION (SCY)", encryption,
+                            tr("ENCRYPTION (SCY)"), encryption,
                             listOf("auto", "aes-128-gcm", "chacha20-poly1305", "none", "zero"),
                         ) { encryption = it }
                     } else {
-                        NexField("ENCRYPTION", encryption, { encryption = it })
+                        NexField(tr("ENCRYPTION"), encryption, { encryption = it })
                         DropdownRow(
-                            "FLOW", flow.ifBlank { "(none)" },
+                            tr("FLOW"), flow.ifBlank { "(none)" },
                             listOf("(none)", "xtls-rprx-vision", "xtls-rprx-vision-udp443"),
                         ) { flow = if (it == "(none)") "" else it }
                     }
                 }
-                Protocol.TROJAN -> NexField("PASSWORD", password, { password = it }, password = true)
+                Protocol.TROJAN -> NexField(tr("PASSWORD"), password, { password = it }, password = true)
                 Protocol.SHADOWSOCKS -> {
                     DropdownRow(
-                        "METHOD", method,
+                        tr("METHOD"), method,
                         listOf(
                             "aes-256-gcm", "aes-128-gcm", "chacha20-poly1305",
                             "xchacha20-poly1305", "2022-blake3-aes-256-gcm",
                             "2022-blake3-aes-128-gcm", "2022-blake3-chacha20-poly1305", "none",
                         ),
                     ) { method = it }
-                    NexField("PASSWORD", password, { password = it }, password = true)
+                    NexField(tr("PASSWORD"), password, { password = it }, password = true)
                 }
                 Protocol.SSH, Protocol.SSH_DNSTT -> {
-                    NexField("USERNAME", username, { username = it })
-                    NexField("PASSWORD", password, { password = it }, password = true)
-                    NexField("PRIVATE KEY (OPTIONAL, PEM)", privateKey, { privateKey = it }, singleLine = false)
+                    NexField(tr("USERNAME"), username, { username = it })
+                    NexField(tr("PASSWORD"), password, { password = it }, password = true)
+                    NexField(tr("PRIVATE KEY (OPTIONAL, PEM)"), privateKey, { privateKey = it }, singleLine = false)
                 }
             }
         }
         Spacer(Modifier.height(14.dp))
 
         if (!isSsh) {
-            SectionCard("Transport", entranceIndex = 2) {
+            SectionCard(tr("Transport"), entranceIndex = 2) {
                 DropdownRow(
-                    "NETWORK", network,
+                    tr("NETWORK"), network,
                     listOf("tcp", "ws", "grpc", "xhttp", "httpupgrade"),
                 ) { network = it }
                 when (network) {
                     "tcp" -> {
-                        DropdownRow("HEADER TYPE", headerType, listOf("none", "http")) { headerType = it }
+                        DropdownRow(tr("HEADER TYPE"), headerType, listOf("none", "http")) { headerType = it }
                         if (headerType == "http") {
-                            NexField("HOST", host, { host = it })
-                            NexField("PATH", path, { path = it })
+                            NexField(tr("HOST"), host, { host = it })
+                            NexField(tr("PATH"), path, { path = it })
                         }
                     }
                     "ws", "xhttp", "httpupgrade" -> {
-                        NexField("HOST", host, { host = it })
-                        NexField("PATH", path, { path = it })
+                        NexField(tr("HOST"), host, { host = it })
+                        NexField(tr("PATH"), path, { path = it })
                     }
-                    "grpc" -> NexField("SERVICE NAME", serviceName, { serviceName = it })
+                    "grpc" -> NexField(tr("SERVICE NAME"), serviceName, { serviceName = it })
                 }
-                ToggleRow("Mux (multiplex)", muxEnabled) { muxEnabled = it }
+                ToggleRow(tr("Mux (multiplex)"), muxEnabled) { muxEnabled = it }
             }
             Spacer(Modifier.height(14.dp))
 
-            SectionCard("Security / TLS", entranceIndex = 3) {
+            SectionCard(tr("Security / TLS"), entranceIndex = 3) {
                 // Explicit TLS on/off, as requested: off = security none.
                 ToggleRow(
-                    "Enable TLS",
+                    tr("Enable TLS"),
                     security != Security.NONE,
                 ) { on -> security = if (on) Security.TLS else Security.NONE }
                 Text(
                     if (security == Security.NONE)
-                        "TLS disabled → security=none, runs on the legacy core (for no-TLS servers)."
-                    else "TLS enabled → runs on the modern core.",
+                        tr("TLS disabled → security=none, runs on the legacy core (for no-TLS servers).")
+                    else tr("TLS enabled → runs on the modern core."),
                     fontSize = 12.sp, color = NexColors.TextSecondary,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -422,31 +425,31 @@ fun EditConfigScreen(
                     Chip("reality", security == Security.REALITY, Modifier.weight(1f)) { security = Security.REALITY }
                 }
                 if (security != Security.NONE) {
-                    NexField("SNI / SERVER NAME", sni, { sni = it })
+                    NexField(tr("SNI / SERVER NAME"), sni, { sni = it })
                     DropdownRow(
-                        "FINGERPRINT (uTLS)", fingerprint,
+                        tr("FINGERPRINT (uTLS)"), fingerprint,
                         listOf("chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized"),
                     ) { fingerprint = it }
                     if (security == Security.TLS) {
                         NexField("ALPN", alpn, { alpn = it })
-                        ToggleRow("Allow insecure (skip cert verify)", allowInsecure) { allowInsecure = it }
+                        ToggleRow(tr("Allow insecure (skip cert verify)"), allowInsecure) { allowInsecure = it }
                     }
                     if (security == Security.REALITY) {
-                        NexField("REALITY PUBLIC KEY (PBK)", publicKey, { publicKey = it })
-                        NexField("REALITY SHORT ID (SID)", shortId, { shortId = it })
-                        NexField("SPIDER X (SPX, OPTIONAL)", spiderX, { spiderX = it })
+                        NexField(tr("REALITY PUBLIC KEY (PBK)"), publicKey, { publicKey = it })
+                        NexField(tr("REALITY SHORT ID (SID)"), shortId, { shortId = it })
+                        NexField(tr("SPIDER X (SPX, OPTIONAL)"), spiderX, { spiderX = it })
                     }
                 }
             }
             Spacer(Modifier.height(14.dp))
         } else {
-            SectionCard("Inject", entranceIndex = 4) {
+            SectionCard(tr("Inject"), entranceIndex = 4) {
                 DropdownRow(
-                    "MODE", injectMode,
+                    tr("MODE"), injectMode,
                     listOf("direct", "payload", "sni", "payload_sni"),
                 ) { injectMode = it }
                 if (injectMode.contains("payload")) {
-                    NexField("PAYLOAD", payload, { payload = it }, singleLine = false)
+                    NexField(tr("PAYLOAD"), payload, { payload = it }, singleLine = false)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("[host]", "[port]", "[crlf]", "[ua]").forEach { token ->
@@ -459,25 +462,25 @@ fun EditConfigScreen(
                     }
                 }
                 if (injectMode.contains("sni")) {
-                    NexField("SNI (TLS WRAP)", sni, { sni = it })
+                    NexField(tr("SNI (TLS WRAP)"), sni, { sni = it })
                 }
-                NexField("INJECT PORT (OPTIONAL)", injectPort, { injectPort = it.filter(Char::isDigit) }, KeyboardType.Number)
+                NexField(tr("INJECT PORT (OPTIONAL)"), injectPort, { injectPort = it.filter(Char::isDigit) }, KeyboardType.Number)
                 NexField("BUFFER SIZE", bufferSize, { bufferSize = it.filter(Char::isDigit) }, KeyboardType.Number)
-                NexField("PROXY HOST (HTTP CONNECT, OPTIONAL)", proxyHost, { proxyHost = it })
-                NexField("PROXY PORT", proxyPort, { proxyPort = it.filter(Char::isDigit) }, KeyboardType.Number)
+                NexField(tr("PROXY HOST (HTTP CONNECT, OPTIONAL)"), proxyHost, { proxyHost = it })
+                NexField(tr("PROXY PORT"), proxyPort, { proxyPort = it.filter(Char::isDigit) }, KeyboardType.Number)
             }
             Spacer(Modifier.height(14.dp))
             if (protocol == Protocol.SSH_DNSTT) {
                 SectionCard("DNSTT", entranceIndex = 5) {
-                    NexField("DNSTT DOMAIN", dnsttDomain, { dnsttDomain = it })
-                    NexField("DNSTT PUBLIC KEY", dnsttPubKey, { dnsttPubKey = it })
-                    NexField("DNS SERVER (HOST:PORT)", dnsServer, { dnsServer = it })
+                    NexField(tr("DNSTT DOMAIN"), dnsttDomain, { dnsttDomain = it })
+                    NexField(tr("DNSTT PUBLIC KEY"), dnsttPubKey, { dnsttPubKey = it })
+                    NexField(tr("DNS SERVER (HOST:PORT)"), dnsServer, { dnsServer = it })
                 }
                 Spacer(Modifier.height(14.dp))
             }
         }
 
-        SectionCard("Export (.nex)", entranceIndex = 6) {
+        SectionCard(tr("Export (.nex)"), entranceIndex = 6) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(R.drawable.ic_tabler_lock), null,
@@ -485,9 +488,9 @@ fun EditConfigScreen(
                 )
                 Spacer(Modifier.size(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Lock config", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Lock config"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Hide server details after import",
+                        tr("Hide server details after import"),
                         fontSize = 12.sp, color = NexColors.TextSecondary,
                     )
                 }
@@ -501,7 +504,7 @@ fun EditConfigScreen(
                 )
                 Spacer(Modifier.size(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Expiry", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Expiry"), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         nexExpiryLabel(),
                         fontSize = 12.sp, color = NexColors.TextSecondary,
@@ -572,32 +575,32 @@ fun EditConfigScreen(
                         Text(
                             if (nexExpiryMs > 0) java.text.SimpleDateFormat(
                                 "yyyy-MM-dd HH:mm", java.util.Locale.US,
-                            ).format(java.util.Date(nexExpiryMs)) else "Custom date & time",
+                            ).format(java.util.Date(nexExpiryMs)) else tr("Custom date & time"),
                             fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         )
                         if (nexExpiryMs > 0) Text(
                             if (nexExpiryMs > System.currentTimeMillis())
                                 "in " + remainingLabel(nexExpiryMs)
-                            else "already passed",
+                            else tr("already passed"),
                             fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             color = if (nexExpiryMs > System.currentTimeMillis())
                                 NexColors.Teal else NexColors.Amber,
                         )
                     }
-                    Text("Change", fontSize = 13.sp, color = NexColors.AccentSoft)
+                    Text(tr("Change"), fontSize = 13.sp, color = NexColors.AccentSoft)
                 }
             }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_file_export, "Export .nex") {
+                    SecondaryButton(R.drawable.ic_tabler_file_export, tr("Export .nex")) {
                         error = validate()
                         if (error.isBlank())
                             exportNexLauncher.launch("${name.ifBlank { "nextunnel-config" }}.nex")
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
-                    SecondaryButton(R.drawable.ic_tabler_link, "Copy link") {
+                    SecondaryButton(R.drawable.ic_tabler_link, tr("Copy link")) {
                         error = validate()
                         if (error.isBlank()) {
                             copySensitiveLink(
@@ -612,10 +615,10 @@ fun EditConfigScreen(
 
         if (error.isNotBlank()) {
             Spacer(Modifier.height(14.dp))
-            Text(error, color = Color(0xFFF87171), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(error, color = NexColors.Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(16.dp))
-        PrimaryButton(R.drawable.ic_tabler_device_floppy, "Save config", Modifier.cardEntrance(4)) {
+        PrimaryButton(R.drawable.ic_tabler_device_floppy, tr("Save config"), Modifier.cardEntrance(4)) {
             error = validate()
             if (error.isBlank()) onSave(build())
         }

@@ -214,7 +214,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
         ) {
             RegisterPageHeader {
             CompactScreenTitle(
-                title = "Proxy logs",
+                title = tr("Proxy logs"),
                 sideWidth = 96.dp,
                 leading = {
                     IconButton(onClick = {
@@ -226,21 +226,21 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                                 if (frozen != null) R.drawable.ic_tabler_player_play
                                 else R.drawable.ic_tabler_player_pause,
                             ),
-                            contentDescription = if (frozen != null) "Resume" else "Pause",
+                            contentDescription = if (frozen != null) tr("Resume") else tr("Pause"),
                             tint = if (frozen != null) NexColors.Amber else NexColors.TextSecondary,
                             modifier = Modifier.size(22.dp),
                         )
                     }
                     IconButton(onClick = { clipboard.setText(AnnotatedString(logsText())) }) {
-                        Icon(painterResource(R.drawable.ic_tabler_copy), "Copy", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
+                        Icon(painterResource(R.drawable.ic_tabler_copy), tr("Copy"), tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
                     }
                 },
                 trailing = {
                     IconButton(onClick = { exportLauncher.launch("nextunnel-logs.txt") }) {
-                        Icon(painterResource(R.drawable.ic_tabler_download), "Export", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
+                        Icon(painterResource(R.drawable.ic_tabler_download), tr("Export"), tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
                     }
                     IconButton(onClick = onClear) {
-                        Icon(painterResource(R.drawable.ic_tabler_trash), "Clear", tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
+                        Icon(painterResource(R.drawable.ic_tabler_trash), tr("Clear"), tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
                     }
                 },
             )
@@ -249,15 +249,15 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.cardEntrance(0), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Debug logs", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Local time", fontSize = 12.sp, color = NexColors.TextSecondary)
+                    Text(tr("Debug logs"), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("Local time"), fontSize = 12.sp, color = NexColors.TextSecondary)
                 }
                 NexSwitch(captureDebug) { captureDebug = it; followLatest = true }
             }
             Spacer(Modifier.height(16.dp))
             Row(modifier = Modifier.cardEntrance(1), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Shown: ${visible.size} · Retained: ${source.size}",
+                    trf("Shown: %s · Retained: %s", visible.size, source.size),
                     fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     modifier = Modifier.weight(1f),
                 )
@@ -267,7 +267,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     tween(160, easing = NexMotionEasing), label = "liveColor",
                 )
                 Text(
-                    if (frozen != null) "PAUSED" else "LIVE",
+                    if (frozen != null) tr("PAUSED") else tr("LIVE"),
                     modifier = Modifier.motionClickable {
                         frozen = null
                         followLatest = true
@@ -308,7 +308,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                         tint = NexColors.TextSecondary, modifier = Modifier.size(52.dp),
                     )
                     Spacer(Modifier.height(18.dp))
-                    Text("No recorded events yet", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(tr("No recorded events yet"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 }
             } else {
                 LazyColumn(
@@ -321,7 +321,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                             Text(
                                 entry.level, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                                 color = when (entry.level) {
-                                    "ERROR" -> Color(0xFFF87171)
+                                    "ERROR" -> NexColors.Danger
                                     "WARN" -> NexColors.Amber
                                     "DEBUG" -> NexColors.TextSecondary
                                     else -> NexColors.Teal

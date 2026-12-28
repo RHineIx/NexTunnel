@@ -66,6 +66,7 @@ object EngineManager {
     private var engineProcess: Process? = null
     private val tproxy = hev.htproxy.TProxyService()
     private var dnsttProcess: Process? = null
+    private var hevConfigFile: java.io.File? = null
 
     // Per-session credentials for the loopback SOCKS inbound. Generated
     // on every engine start so no other app can use the tunnel through
@@ -242,7 +243,7 @@ object EngineManager {
         socksPort: Int,
     ): Boolean {
         return try {
-            val config = File(ctx.filesDir, "hev-tunnel.yml")
+            val config = File(ctx.filesDir, "hev-tunnel.yml").also { hevConfigFile = it }
             config.writeText(
                 """
                 tunnel:
@@ -454,6 +455,8 @@ object EngineManager {
             }
         }
         socksUser = ""; socksPass = ""
+        // The hev config carries the session password: remove at rest.
+        runCatching { hevConfigFile?.delete() }
     }
 }
 

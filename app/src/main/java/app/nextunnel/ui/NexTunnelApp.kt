@@ -176,11 +176,13 @@ fun Modifier.hazeContent(): Modifier {
     return if (state != null && LocalPageActive.current) this.hazeSource(state) else this
 }
 
-internal enum class Tab(val label: String, @DrawableRes val icon: Int) {
-    Home("Home", R.drawable.ic_tabler_home),
-    Configs("Configs", R.drawable.ic_tabler_stack_2),
-    Logs("Logs", R.drawable.ic_tabler_terminal_2),
-    Settings("Settings", R.drawable.ic_tabler_settings),
+internal enum class Tab(@DrawableRes val icon: Int) {
+    Home(R.drawable.ic_tabler_home),
+    Configs(R.drawable.ic_tabler_stack_2),
+    Logs(R.drawable.ic_tabler_terminal_2),
+    Settings(R.drawable.ic_tabler_settings);
+
+    val label: String get() = tr(name)
 }
 
 internal fun screenRank(screen: String): Int = when (screen) {
@@ -190,7 +192,12 @@ internal fun screenRank(screen: String): Int = when (screen) {
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> Unit = {}) {
+fun NexTunnelApp(
+    importUri: android.net.Uri? = null,
+    importText: String? = null,
+    importUris: List<android.net.Uri> = emptyList(),
+    onImportUriConsumed: () -> Unit = {},
+) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(Tab.Home) }
     var editing by remember { mutableStateOf(false) }
@@ -247,7 +254,6 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         val snapshot = configs.map { it.copy(pingMs = 0) }
         persistJob?.cancel()
         persistJob = persistScope.launch {
-            delay(300)
             withContext(Dispatchers.IO) {
                 runCatching { ConfigStore.save(context, snapshot) }
                     .onFailure { TunnelState.log("ERROR", "Config save failed: ${it.message}") }
@@ -267,16 +273,23 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
     fun importConfigs(imported: List<TunnelConfig>, selectIfEmpty: Boolean = false): Int {
         val wasEmpty = configs.isEmpty()
         val seen = configs.mapTo(mutableSetOf()) { configKey(it) }
+        val seenIds = configs.mapTo(mutableSetOf()) { it.id }
         var added = 0
         var skipped = 0
         imported.forEach { cfg ->
-            if (seen.add(configKey(cfg))) { configs.add(cfg); added++ } else skipped++
+            if (seen.add(configKey(cfg))) {
+                // Parsers stamp ids from the clock per file/text, so one
+                // multi-file import can hand different configs the same id.
+                var unique = cfg
+                while (!seenIds.add(unique.id)) unique = unique.copy(id = unique.id + 1)
+                configs.add(unique); added++
+            } else skipped++
         }
         if (added > 0) persist()
         if (skipped > 0) {
             TunnelState.log("INFO", "Import: skipped $skipped duplicate config(s)")
             android.widget.Toast.makeText(
-                context, "Skipped $skipped duplicate config(s)",
+                context, trf("Skipped %s duplicate config(s)", skipped),
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
@@ -294,42 +307,56 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
             recoveryWarned = true
             android.widget.Toast.makeText(
                 context,
-                "Saved configs could not be read; a backup copy was kept",
+                tr("Saved configs could not be read; a backup copy was kept"),
                 android.widget.Toast.LENGTH_LONG,
             ).show()
         }
     }
 
-    // Import from an opened .nex file or nex:// link.
-    androidx.compose.runtime.LaunchedEffect(importUri) {
-        val uri = importUri ?: return@LaunchedEffect
-        onImportUriConsumed()
+    // Import from an opened/shared config link or file.
+    androidx.compose.runtime.LaunchedEffect(importUri, importText, importUris) {
+        if (importUri == null && importText == null && importUris.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val uri = importUri
+        val text = importText
+        val uris = importUris
         val imported = withContext(Dispatchers.IO) {
             runCatching {
-                if (uri.scheme == "nex") {
-                    listOfNotNull(app.nextunnel.engine.NexFile.fromLink(uri.toString()))
-                } else {
-                    val bytes = context.contentResolver.openInputStream(uri)?.use { readBounded(it) } ?: ByteArray(0)
-                    if (app.nextunnel.engine.NexFile.isNexFile(bytes))
-                        app.nextunnel.engine.NexFile.importAll(bytes)
-                    else parseImportText(String(bytes, Charsets.UTF_8))
+                val out = mutableListOf<TunnelConfig>()
+                if (uri != null) {
+                    if (uri.scheme == "content" || uri.scheme == "file") {
+                        out += readImportFile(context, uri)
+                    } else {
+                        // nex:// vless:// vmess:// trojan:// ss:// ssh://
+                        out += parseImportText(uri.toString())
+                    }
                 }
+                if (!text.isNullOrBlank()) out += parseImportText(text)
+                for (u in uris) out += readImportFile(context, u)
+                out
             }.getOrDefault(emptyList())
         }
+        // Consume only after the read finishes: clearing the keys above
+        // first would cancel this effect mid-read and drop the import.
+        onImportUriConsumed()
         // External links/files require explicit confirmation and are
         // never auto-selected.
         if (imported.isNotEmpty()) pendingImport = imported
+        else android.widget.Toast.makeText(
+            context, tr("No valid config found"), android.widget.Toast.LENGTH_LONG,
+        ).show()
     }
     NexAnimatedDialog(pendingImport) { imported, motion ->
         AlertDialog(
             modifier = motion,
             onDismissRequest = { pendingImport = null },
             containerColor = NexColors.Surface,
-            title = { Text("Import config?", color = NexColors.TextPrimary) },
+            title = { Text(tr("Import config?"), color = NexColors.TextPrimary) },
             text = {
                 Text(
                     imported.joinToString("\n") {
-                        if (it.locked) "${it.name} · Locked" else "${it.name} · ${it.protocol.label}"
+                        if (it.locked) "${it.name} · " + tr("Locked") else "${it.name} · ${it.protocol.label}"
                     },
                     color = NexColors.TextSecondary, fontSize = 13.sp,
                 )
@@ -339,21 +366,30 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                     importConfigs(imported)
                     pendingImport = null
                     tab = Tab.Configs
-                }) { Text("Import", color = NexColors.AccentSoft) }
+                }) { Text(tr("Import"), color = NexColors.AccentSoft) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingImport = null }) {
-                    Text("Cancel", color = NexColors.TextSecondary)
+                    Text(tr("Cancel"), color = NexColors.TextSecondary)
                 }
             },
         )
     }
 
     /** Stop, then start again on the currently selected config. */
+    var restartGeneration by remember { mutableStateOf(0) }
     fun restartTunnel() {
+        val generation = ++restartGeneration
+        val targetId = selectedId
         NexVpnService.stop(context)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            NexVpnService.start(context)
+            // Only the latest restart, still on the same config, and only
+            // if the user has not disconnected in the meantime.
+            if (generation == restartGeneration && selectedId == targetId &&
+                configs.firstOrNull { it.id == targetId }?.expired != true
+            ) {
+                NexVpnService.start(context)
+            }
         }, 700)
     }
 
@@ -376,7 +412,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) NexVpnService.start(context)
-        else TunnelState.log("WARN", "VPN permission denied")
+        else TunnelState.log("WARN", tr("VPN permission denied"))
     }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -408,7 +444,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
     // Theme: persisted, controlled from Settings > Appearance.
     var themeMode by remember {
         mutableStateOf(
-            runCatching { ThemeMode.valueOf(Settings.getString(context, "themeMode", "System")) }
+            runCatching { ThemeMode.valueOf(Settings.getString(context, "themeMode", tr("System"))) }
                 .getOrDefault(ThemeMode.System),
         )
     }
@@ -509,7 +545,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                                         TunnelState.log("ERROR", "Config expired: ${config.name}")
                                         NexVpnService.stop(context)
                                     } else {
-                                        TunnelState.log("INFO", "Config updated, reconnecting…")
+                                        TunnelState.log("INFO", tr("Config updated, reconnecting…"))
                                         restartTunnel()
                                     }
                                 }
@@ -539,7 +575,7 @@ fun NexTunnelApp(importUri: android.net.Uri? = null, onImportUriConsumed: () -> 
                                 configs.add(config); persist()
                             },
                             onDelete = { config ->
-                                configs.remove(config)
+                                configs.removeAll { it.id == config.id }
                                 persist()
                                 if (selectedId == config.id) {
                                     val next = configs.firstOrNull()

@@ -69,6 +69,7 @@ object NexColors {
     var Teal by mutableStateOf(Color(0xFF5FD3A5))
     var Amber by mutableStateOf(Color(0xFFFBBF24))
     var Sky by mutableStateOf(Color(0xFF7DD3FC))
+    var Danger by mutableStateOf(Color(0xFFF87171))
 
     fun apply(dark: Boolean, dynamic: Boolean) {
         if (dark) {
@@ -84,6 +85,7 @@ object NexColors {
             Teal = Color(0xFF5FD3A5)
             Amber = Color(0xFFFBBF24)
             Sky = Color(0xFF7DD3FC)
+            Danger = Color(0xFFF87171)
         } else {
             Background = Color(0xFFF4F6FA)
             Surface = Color(0xFFFFFFFF)
@@ -99,6 +101,7 @@ object NexColors {
             Teal = Color(0xFF0E7C5B)
             Amber = Color(0xFFB45309)
             Sky = Color(0xFF0369A1)
+            Danger = Color(0xFFB91C1C)
         }
         if (dynamic) {
             OnAccent = Color.White
@@ -152,7 +155,13 @@ fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
         )
     }
     MaterialTheme(colorScheme = scheme, typography = NexTypography) {
-        CompositionLocalProvider(LocalContentColor provides NexColors.TextPrimary) {
+        CompositionLocalProvider(
+            LocalContentColor provides NexColors.TextPrimary,
+            androidx.compose.foundation.LocalIndication provides
+                androidx.compose.material3.ripple(
+                    color = NexColors.AccentSoft.copy(alpha = 0.35f),
+                ),
+        ) {
             content()
         }
     }

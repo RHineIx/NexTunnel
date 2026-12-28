@@ -64,6 +64,10 @@ class NexVpnService : VpnService() {
                 }
                 TunnelState.connecting.value = true
                 userStopped = false
+                // Foreground-service contract: must call startForeground
+                // promptly after startForegroundService, before any
+                // early-exit path in the worker can stopSelf.
+                runCatching { startForegroundNotification("Connecting…") }
                 reconnectAttempts = 0 // fresh user-initiated connect
                 val gen = ++startGeneration
                 // Engine startup waits for the SOCKS port: keep it off
@@ -328,7 +332,7 @@ class NexVpnService : VpnService() {
                 TunnelState.connected.value = false
                 stopTunnel()
                 val gen = startGeneration
-                sleepInterruptible(2000L * attempt, generation)
+                sleepInterruptible(2000L * attempt, monitorGeneration)
                 if (!userStopped) startTunnel(gen)
                 reconnecting = false
                 break // startTunnel spawns a fresh monitor

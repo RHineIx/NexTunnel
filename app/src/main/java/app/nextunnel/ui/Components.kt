@@ -34,6 +34,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
@@ -196,7 +197,9 @@ fun ToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth()
+            .softClickable { onCheckedChange(!checked) }
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -367,7 +370,7 @@ fun NexField(
                             if (showPassword) R.drawable.ic_tabler_eye_off
                             else R.drawable.ic_tabler_eye,
                         ),
-                        contentDescription = "Show/hide",
+                        contentDescription = tr("Show/hide"),
                         tint = NexColors.TextSecondary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -376,10 +379,15 @@ fun NexField(
         } else null,
         isError = error.isNotBlank(),
         supportingText = if (error.isNotBlank()) {
-            { Text(error, color = Color(0xFFF87171), fontSize = 12.sp) }
+            { Text(error, color = NexColors.Danger, fontSize = 12.sp) }
         } else null,
         colors = nexTextFieldColors(),
         shape = RoundedCornerShape(14.dp),
+        // Technical values (host, UUID, keys) always read left-to-right,
+        // even in the Arabic RTL layout.
+        textStyle = androidx.compose.ui.text.TextStyle(
+            textDirection = androidx.compose.ui.text.style.TextDirection.Ltr,
+        ),
     )
 }
 
@@ -406,7 +414,7 @@ internal fun protocolIcon(protocol: Protocol): Pair<Int, Color> = when (protocol
 /** Remaining-time label, e.g. "2h 47m", "3d 5h", "12m", "45s". */
 internal fun remainingLabel(expiresAt: Long, now: Long = System.currentTimeMillis()): String {
     val leftMs = expiresAt - now
-    if (leftMs <= 0) return "Expired"
+    if (leftMs <= 0) return tr("Expired")
     val totalMin = leftMs / 60_000L
     val d = totalMin / 1440; val h = (totalMin % 1440) / 60; val m = totalMin % 60
     return when {
@@ -442,20 +450,20 @@ internal fun ExpirySubtitle(
     }
     val left = expiresAt - now
     val color = when {
-        expiresAt > 0 && left <= 0 -> Color(0xFFF87171)
+        expiresAt > 0 && left <= 0 -> NexColors.Danger
         left < 60 * 60_000L -> NexColors.Amber
         else -> NexColors.Teal
     }
     Text(
         buildAnnotatedString {
-            if (locked) append("Locked")
+            if (locked) append(tr("Locked"))
             if (expiresAt > 0) {
                 if (locked) append(" · ")
                 pushStyle(SpanStyle(color = color, fontWeight = FontWeight.Bold))
-                append(if (left > 0) remainingLabel(expiresAt, now) + " left" else "Expired")
+                append(if (left > 0) remainingLabel(expiresAt, now) + " " + tr("left") else tr("Expired"))
                 pop()
                 if (showDateTime) {
-                    append(" · expires ")
+                    append(" · " + tr("expires") + " ")
                     append(
                         java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
                             .format(java.util.Date(expiresAt)),

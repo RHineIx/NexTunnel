@@ -76,7 +76,7 @@ fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
         granted = ok
         if (!ok) {
             android.widget.Toast.makeText(
-                context, "Camera permission denied", android.widget.Toast.LENGTH_LONG,
+                context, tr("Camera permission denied"), android.widget.Toast.LENGTH_LONG,
             ).show()
             onClose()
         }
@@ -96,18 +96,18 @@ fun QrScanScreen(onResult: (String) -> Unit, onClose: () -> Unit) {
             Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Scan QR", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(tr("Scan QR"), color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text("Point the camera at a config QR code", color = Color(0xFF9AA3B2), fontSize = 13.sp)
+            Text(tr("Point the camera at a config QR code"), color = Color(0xFF9AA3B2), fontSize = 13.sp)
         }
         Row(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 44.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            ScanButton(R.drawable.ic_tabler_x, "Close") { onClose() }
+            ScanButton(R.drawable.ic_tabler_x, tr("Close")) { onClose() }
             ScanButton(
                 R.drawable.ic_tabler_bolt,
-                if (flash) "Flash on" else "Flash",
+                if (flash) tr("Flash on") else tr("Flash"),
             ) { flash = !flash }
         }
     }
