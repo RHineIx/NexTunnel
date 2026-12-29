@@ -114,7 +114,8 @@ internal val CompactHeaderHeight = 48.dp
  */
 @Composable
 internal fun GlassScrollPage(
-    header: @Composable ColumnScope.() -> Unit,
+    collapsingTitle: String? = null,
+    header: @Composable ColumnScope.() -> Unit = {},
     contentModifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -122,7 +123,42 @@ internal fun GlassScrollPage(
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navClearance = LocalBottomNavClearance.current
     val host = LocalHeaderHost.current
-    RegisterPageHeader(header)
+    val scrollState = rememberScrollState()
+    val collapsePx = with(density) { 28.dp.toPx() }
+    // Spring-driven: the title morphs at its own pace once scrolling
+    // passes the threshold, independent of how fast the finger moves.
+    val collapseFraction by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (scrollState.value > collapsePx) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = 0.85f,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "titleCollapse",
+    )
+    if (collapsingTitle != null) {
+        RegisterPageHeader {
+            // One title morphs: large at the start edge, shrinking and
+            // travelling to the centre as the page scrolls.
+            Box(
+                Modifier.fillMaxWidth()
+                    .height((72 - 24 * collapseFraction).dp),
+                contentAlignment = androidx.compose.ui.BiasAlignment(
+                    horizontalBias = -1f + collapseFraction,
+                    verticalBias = 1f - collapseFraction,
+                ),
+            ) {
+                Text(
+                    text = collapsingTitle,
+                    fontSize = (32 - 12 * collapseFraction).sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    color = NexColors.TextPrimary,
+                )
+            }
+        }
+    } else {
+        RegisterPageHeader(header)
+    }
     var headerHeightPx by remember { mutableStateOf(0) }
     val measuredHeight = host?.heightPx ?: headerHeightPx
     val headerHeight = if (measuredHeight > 0) {
@@ -140,12 +176,12 @@ internal fun GlassScrollPage(
                 .fillMaxSize()
                 .then(contentModifier)
                 .hazeContent()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(start = 18.dp, end = 18.dp, bottom = navClearance),
         ) {
             // Reserve the whole fade, not just the title. At rest the first
             // item is clear; after scrolling it can pass behind the glass.
-            Spacer(Modifier.height(backdropHeight + HeaderContentGap))
+            Spacer(Modifier.height(if (collapsingTitle != null) statusInset + 72.dp + HeaderContentGap + 10.dp else backdropHeight + HeaderContentGap))
             content()
         }
         if (host == null && active) {

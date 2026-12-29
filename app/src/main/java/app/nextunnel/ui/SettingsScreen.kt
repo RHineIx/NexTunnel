@@ -47,6 +47,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.width
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -181,6 +185,7 @@ internal fun SettingsScreen(
     onLogsEnabled: (Boolean) -> Unit,
     configs: List<TunnelConfig>,
     onImport: (List<TunnelConfig>) -> Unit,
+    onPerAppChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -213,7 +218,7 @@ internal fun SettingsScreen(
         }.getOrNull() ?: "0.0.0"
     }
 
-    GlassScrollPage(header = { ScreenTitle(tr("Settings")) }) {
+    GlassScrollPage(collapsingTitle = tr("Settings")) {
         SectionCard(tr("Appearance"), entranceIndex = 0) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
@@ -426,23 +431,111 @@ internal fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
         SectionCard(tr("Per-app proxy"), entranceIndex = 3) {
-            ToggleRow(tr("Only selected apps use the tunnel"), perApp, tr("Other apps connect directly"), R.drawable.ic_tabler_apps) {
-                perApp = it; Settings.putBool(context, "perApp", it)
+            var perAppMode by remember {
+                mutableStateOf(Settings.getString(context, "perAppMode", "only"))
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexColors.SurfaceVariant)
-                    .motionClickable { onOpenApps() }
-                    .padding(horizontal = 16.dp, vertical = 15.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            ToggleRow(
+                tr("Enable per-app proxy"), perApp,
+                tr("Choose which apps use the tunnel"),
+                R.drawable.ic_tabler_apps,
             ) {
-                Icon(painterResource(R.drawable.ic_tabler_apps), null, tint = NexColors.AccentSoft, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.size(13.dp))
-                Text(tr("Select apps"), fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Text(trf("%s selected", perAppCount), fontSize = 12.5.sp, color = NexColors.TextSecondary)
-                Icon(painterResource(R.drawable.ic_tabler_chevron_right), null, tint = NexColors.TextSecondary, modifier = Modifier.size(19.dp))
+                perApp = it; Settings.putBool(context, "perApp", it); onPerAppChanged()
+            }
+            AnimatedVisibility(
+                visible = perApp,
+                enter = expandVertically(tween(380, easing = NexMotionEasing)) + fadeIn(tween(300)),
+                exit = shrinkVertically(tween(320, easing = NexMotionEasing)) + fadeOut(tween(200)),
+            ) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    // One sliding segmented control for the two modes.
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(NexColors.SurfaceVariant)
+                            .padding(4.dp),
+                    ) {
+                        val half = maxWidth / 2
+                        val thumbX by animateDpAsState(
+                            if (perAppMode == "exclude") half else 0.dp,
+                            tween(320, easing = NexMotionEasing), label = "perAppThumb",
+                        )
+                        Box(
+                            modifier = Modifier.offset(x = thumbX)
+                                .width(half).height(42.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(NexColors.Accent),
+                        )
+                        Row {
+                            listOf(
+                                Triple("only", R.drawable.ic_tabler_check, tr("Only selected")),
+                                Triple("exclude", R.drawable.ic_tabler_ban, tr("Exclude selected")),
+                            ).forEach { (mode, icon, label) ->
+                                val active = perAppMode == mode
+                                Row(
+                                    modifier = Modifier.weight(1f).height(42.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .softClickable {
+                                            if (!active) {
+                                                perAppMode = mode
+                                                Settings.putString(context, "perAppMode", mode)
+                                                // Only a live, enabled feature
+                                                // needs a reconnect.
+                                                if (perApp) onPerAppChanged()
+                                            }
+                                        },
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        painterResource(icon), null,
+                                        tint = if (active) Color.White else NexColors.TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.size(7.dp))
+                                    Text(
+                                        label, fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (active) Color.White else NexColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    // Fixed height: the description never resizes the card.
+                    Box(modifier = Modifier.fillMaxWidth().height(46.dp).padding(top = 10.dp)) {
+                        AnimatedContent(
+                            targetState = perAppMode,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            label = "perAppDesc",
+                        ) { mode ->
+                            Text(
+                                if (mode == "exclude") {
+                                    tr("Every app uses the tunnel except the ones you select, which connect directly.")
+                                } else {
+                                    tr("Only the apps you select go through the tunnel. Everything else connects directly.")
+                                },
+                                fontSize = 12.5.sp, color = NexColors.TextSecondary,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(NexColors.SurfaceVariant)
+                            .motionClickable { onOpenApps() }
+                            .padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SelectedAppIcons(perAppCount)
+                        Spacer(Modifier.size(13.dp))
+                        Text(tr("Select apps"), fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(trf("%s selected", perAppCount), fontSize = 12.5.sp, color = NexColors.TextSecondary)
+                        Icon(painterResource(R.drawable.ic_tabler_chevron_right), null, tint = NexColors.TextSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -676,3 +769,38 @@ internal fun SettingsScreen(
     }
 }
 
+/** Mini icons of the first selected apps, overlapping. */
+@Composable
+private fun SelectedAppIcons(count: Int) {
+    val context = LocalContext.current
+    val icons = remember(count) {
+        Settings.getStringSet(context, "perAppPackages").take(3).mapNotNull { pkg ->
+            runCatching {
+                val d = context.packageManager.getApplicationIcon(pkg)
+                val bmp = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                d.setBounds(0, 0, 72, 72); d.draw(canvas)
+                bmp.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    if (icons.isEmpty()) {
+        Icon(
+            painterResource(R.drawable.ic_tabler_apps), null,
+            tint = NexColors.AccentSoft, modifier = Modifier.size(22.dp),
+        )
+    } else {
+        Row {
+            icons.forEachIndexed { i, bmp ->
+                Image(
+                    bmp, null,
+                    modifier = Modifier
+                        .offset(x = if (i == 0) 0.dp else (-6 * i).dp)
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(2.dp, NexColors.SurfaceVariant, RoundedCornerShape(8.dp)),
+                )
+            }
+        }
+    }
+}

@@ -197,9 +197,13 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                 .sortedBy { it.second.lowercase() }
         }
     }
+    // Selected apps always on top; alphabetical within each group.
     val visible = apps.filter {
         query.isBlank() || it.second.contains(query, true) || it.first.contains(query, true)
-    }
+    }.sortedWith(
+        compareByDescending<Pair<String, String>> { it.first in selected }
+            .thenBy { it.second.lowercase() },
+    )
     val navClearance = LocalBottomNavClearance.current
     Box(modifier = Modifier.fillMaxSize()) {
     Column(

@@ -202,6 +202,7 @@ fun NexTunnelApp(
     var tab by remember { mutableStateOf(Tab.Home) }
     var editing by remember { mutableStateOf(false) }
     var perAppPickerOpen by remember { mutableStateOf(false) }
+    var perAppSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingConfig by remember { mutableStateOf<TunnelConfig?>(null) }
     val connected by TunnelState.connected.collectAsState()
     val connecting by TunnelState.connecting.collectAsState()
@@ -600,10 +601,30 @@ fun NexTunnelApp(
                             onClear = { TunnelState.clearLogs() },
                         )
                         screen == "apps" -> PerAppPicker(
-                            onBack = { if (!dismissInput()) perAppPickerOpen = false },
+                            onBack = {
+                                if (!dismissInput()) {
+                                    perAppPickerOpen = false
+                                    if ((connected || connecting) &&
+                                        Settings.getStringSet(context, "perAppPackages") != perAppSnapshot
+                                    ) {
+                                        TunnelState.log("INFO", "Per-app selection changed, reconnecting…")
+                                        restartTunnel()
+                                    }
+                                }
+                            },
                         )
                         screen == Tab.Settings.name -> SettingsScreen(
-                            onOpenApps = { dismissInput(); perAppPickerOpen = true },
+                            onOpenApps = {
+                                dismissInput()
+                                perAppSnapshot = Settings.getStringSet(context, "perAppPackages")
+                                perAppPickerOpen = true
+                            },
+                            onPerAppChanged = {
+                                if (connected || connecting) {
+                                    TunnelState.log("INFO", "Per-app settings changed, reconnecting…")
+                                    restartTunnel()
+                                }
+                            },
                             themeMode = themeMode,
                             dynamicColors = dynamicColors,
                             onThemeMode = {

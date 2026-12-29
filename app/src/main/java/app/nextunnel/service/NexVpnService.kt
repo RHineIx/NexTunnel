@@ -155,12 +155,14 @@ class NexVpnService : VpnService() {
         listOf(dns1, dns2).filter { ip -> ip.split(".").let { it.size == 4 && it.all { o -> o.toIntOrNull() in 0..255 } } }
             .ifEmpty { listOf("1.1.1.1") }
             .forEach { runCatching { builder.addDnsServer(it) } }
-        // Per-app proxy: only selected apps enter the tunnel.
+        // Per-app proxy, two modes: only selected apps enter the tunnel,
+        // or selected apps are excluded and everything else enters.
         val perApp = Settings.getBool(this, "perApp", false)
-        val allowedApps = Settings.getStringSet(this, "perAppPackages")
-        if (perApp) {
+        val perAppExclude = Settings.getString(this, "perAppMode", "only") == "exclude"
+        val selectedApps = Settings.getStringSet(this, "perAppPackages")
+        if (perApp && !perAppExclude) {
             var added = 0
-            allowedApps.forEach { pkg ->
+            selectedApps.forEach { pkg ->
                 if (pkg != packageName) runCatching { builder.addAllowedApplication(pkg); added++ }
             }
             if (added == 0) {
@@ -171,6 +173,13 @@ class NexVpnService : VpnService() {
                 return
             }
             TunnelState.log("INFO", "Per-app proxy: $added app(s) routed through tunnel")
+        } else if (perApp && perAppExclude) {
+            var excluded = 0
+            selectedApps.forEach { pkg ->
+                if (pkg != packageName) runCatching { builder.addDisallowedApplication(pkg); excluded++ }
+            }
+            runCatching { builder.addDisallowedApplication(packageName) }
+            TunnelState.log("INFO", "Per-app proxy: $excluded app(s) excluded from tunnel")
         } else {
             // Our own uid (incl. engine child processes) must bypass the VPN,
             // otherwise the engine's outbound socket loops into the TUN.

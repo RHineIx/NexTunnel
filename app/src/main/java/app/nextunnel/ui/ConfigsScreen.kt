@@ -456,7 +456,7 @@ internal fun ConfigsScreen(
         )
     }
 
-    GlassScrollPage(header = { ScreenTitle(tr("Configs")) }) {
+    GlassScrollPage(collapsingTitle = tr("Configs")) {
         Row(modifier = Modifier.cardEntrance(0), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             ImportAction(R.drawable.ic_tabler_link, tr("Link"), Modifier.weight(1f)) { importOpen = true }
             ImportAction(R.drawable.ic_tabler_scan, tr("Scan QR"), Modifier.weight(1f)) {
