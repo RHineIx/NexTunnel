@@ -70,16 +70,15 @@ object NexColors {
     var Sky by mutableStateOf(Color(0xFF7DD3FC))
     var Danger by mutableStateOf(Color(0xFFF87171))
 
-    // [calm] picks the slate accent; off keeps the bright mint brand.
-    // (Named "dynamic colors" in older UI, but nothing follows the
-    // wallpaper — the honest label is "Calm colors".)
-    fun apply(dark: Boolean, calm: Boolean) {
+    // Dynamic colors: accent follows the wallpaper palette when the
+    // system provides one; off keeps the bright mint brand.
+    fun apply(dark: Boolean, dynamic: Boolean, dynAccent: Color? = null, dynOnAccent: Color? = null, dynSoft: Color? = null) {
         if (dark) {
             Background = Color(0xFF0A0B0E)
             Surface = Color(0xFF15181F)
-            SurfaceVariant = Color(0xFF1E222B)
-            Circle = Color(0xFF232730)
-            Border = Color(0xFF262B35)
+            SurfaceVariant = Color(0xFF232833)
+            Circle = Color(0xFF282F3B)
+            Border = Color(0xFF343B47)
             TextPrimary = Color(0xFFF2F4F8)
             TextSecondary = Color(0xFF9AA3B2)
             SwitchTrack = Color(0xFFC7D3EA)
@@ -91,9 +90,9 @@ object NexColors {
         } else {
             Background = Color(0xFFF4F6FA)
             Surface = Color(0xFFFFFFFF)
-            SurfaceVariant = Color(0xFFE8ECF3)
-            Circle = Color(0xFFE2E8F2)
-            Border = Color(0xFFD8DEE9)
+            SurfaceVariant = Color(0xFFE2E8F2)
+            Circle = Color(0xFFDCE4EF)
+            Border = Color(0xFFC3CCDA)
             TextPrimary = Color(0xFF14181F)
             TextSecondary = Color(0xFF5D6878)
             SwitchTrack = Color(0xFF46587A)
@@ -105,20 +104,29 @@ object NexColors {
             Sky = Color(0xFF0369A1)
             Danger = Color(0xFFB91C1C)
         }
-        if (calm) {
-            // White on the slate accent in both modes; the mint accent
-            // below is bright, so it takes near-black instead.
-            OnAccent = Color.White
-            Accent = Color(0xFF46587A)
-            // AccentSoft is used for text/icons/borders, so on light it
-            // must be the deep accent, not the pale dark-mode tint.
-            AccentSoft = if (dark) Color(0xFFA9BCDD) else Color(0xFF46587A)
-        } else {
+        if (dynamic) {
+            // primary/onPrimary are a guaranteed-contrast pair in both
+            // modes (pale+dark in dark, saturated+white in light), so the
+            // switch thumb takes onPrimary — never the track colour.
+            Accent = dynAccent ?: Color(0xFF46587A)
+            OnAccent = dynOnAccent ?: Color.White
+            AccentSoft = dynSoft ?: if (dark) Color(0xFFA9BCDD) else Color(0xFF46587A)
+            SwitchTrack = Accent
+            SwitchThumb = OnAccent
+        } else if (dark) {
             Accent = BrandMint
-            AccentSoft = if (dark) BrandMint else Color(0xFF0E7C5B)
+            AccentSoft = BrandMint
             OnAccent = Color(0xFF0B0F14)
             SwitchTrack = BrandMint
             SwitchThumb = Color(0xFF124D3D)
+        } else {
+            // Bright mint on white has no edge; the deep teal carries
+            // white text and stays visible as a switch track.
+            Accent = Color(0xFF0E7C5B)
+            AccentSoft = Color(0xFF0E7C5B)
+            OnAccent = Color.White
+            SwitchTrack = Color(0xFF0E7C5B)
+            SwitchThumb = Color.White
         }
     }
 }
@@ -127,8 +135,8 @@ object NexColors {
 fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
     val scheme = if (dark) {
         darkColorScheme(
-            primary = NexColors.AccentSoft,
-            onPrimary = NexColors.Background,
+            primary = NexColors.Accent,
+            onPrimary = NexColors.OnAccent,
             background = NexColors.Background,
             onBackground = NexColors.TextPrimary,
             surface = NexColors.Surface,
@@ -140,6 +148,10 @@ fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
             surfaceContainer = NexColors.Surface,
             surfaceContainerHigh = NexColors.SurfaceVariant,
             surfaceContainerHighest = NexColors.Circle,
+            error = NexColors.Danger,
+            onError = NexColors.Background,
+            errorContainer = NexColors.Danger.copy(alpha = 0.18f),
+            onErrorContainer = NexColors.Danger,
         )
     } else {
         lightColorScheme(
@@ -156,6 +168,10 @@ fun NexTunnelTheme(dark: Boolean = true, content: @Composable () -> Unit) {
             surfaceContainer = NexColors.Surface,
             surfaceContainerHigh = NexColors.SurfaceVariant,
             surfaceContainerHighest = NexColors.Circle,
+            error = NexColors.Danger,
+            onError = NexColors.Background,
+            errorContainer = NexColors.Danger.copy(alpha = 0.18f),
+            onErrorContainer = NexColors.Danger,
         )
     }
     MaterialTheme(colorScheme = scheme, typography = NexTypography) {

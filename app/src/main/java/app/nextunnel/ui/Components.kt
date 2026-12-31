@@ -69,10 +69,15 @@ fun NexSwitch(
         colors = SwitchDefaults.colors(
             checkedTrackColor = NexColors.SwitchTrack,
             checkedThumbColor = NexColors.SwitchThumb,
-            checkedBorderColor = Color.Transparent,
+            checkedBorderColor = NexColors.SwitchThumb.copy(alpha = 0.35f),
             uncheckedTrackColor = NexColors.SurfaceVariant,
             uncheckedThumbColor = NexColors.TextSecondary,
-            uncheckedBorderColor = NexColors.Border,
+            uncheckedBorderColor = NexColors.TextSecondary.copy(alpha = 0.55f),
+            disabledCheckedTrackColor = NexColors.SwitchTrack.copy(alpha = 0.4f),
+            disabledCheckedThumbColor = NexColors.SwitchThumb.copy(alpha = 0.7f),
+            disabledUncheckedTrackColor = NexColors.SurfaceVariant.copy(alpha = 0.5f),
+            disabledUncheckedThumbColor = NexColors.TextSecondary.copy(alpha = 0.5f),
+            disabledUncheckedBorderColor = NexColors.Border,
         ),
     )
 }
@@ -140,7 +145,7 @@ internal fun ThemeOption(
             )
             .border(
                 1.dp,
-                if (selected) NexColors.AccentSoft.copy(alpha = 0.5f) else NexColors.Border,
+                if (selected) NexColors.AccentSoft.copy(alpha = 0.85f) else NexColors.Border,
                 RoundedCornerShape(16.dp),
             )
             .heightIn(min = 48.dp)
@@ -299,6 +304,9 @@ fun NexField(
 fun nexTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = NexColors.AccentSoft,
     unfocusedBorderColor = NexColors.Border,
+    errorBorderColor = NexColors.Danger,
+    errorCursorColor = NexColors.Danger,
+    errorSupportingTextColor = NexColors.Danger,
     focusedContainerColor = NexColors.Background,
     unfocusedContainerColor = NexColors.Background,
     focusedTextColor = NexColors.TextPrimary,

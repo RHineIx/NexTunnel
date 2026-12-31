@@ -167,7 +167,14 @@ private fun SplashSequence(replay: Boolean, content: @Composable () -> Unit) {
         ThemeMode.Dark -> true
     }
     if (stage != 2) {
-        remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
+        val dynScheme = if (dynamicColors && android.os.Build.VERSION.SDK_INT >= 31) {
+        if (dark) androidx.compose.material3.dynamicDarkColorScheme(context)
+        else androidx.compose.material3.dynamicLightColorScheme(context)
+    } else null
+    remember(dark, dynamicColors, dynScheme) {
+        NexColors.apply(dark, dynamicColors, dynScheme?.primary, dynScheme?.onPrimary, dynScheme?.primary)
+        true
+    }
         val view = LocalView.current
         SideEffect {
             val window = (view.context as? android.app.Activity)?.window

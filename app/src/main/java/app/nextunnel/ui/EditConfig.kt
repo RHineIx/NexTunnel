@@ -106,8 +106,8 @@ private fun <T> draftState(ownerId: Long, key: String, initial: T): MutableState
 
 /**
  * Full config editor (DarkTunnel-style customization):
- * every protocol field is editable, TLS can be disabled (security none ->
- * legacy core), Reality/TLS run on the modern core, SSH inject + DNSTT
+ * every protocol field is editable, TLS can be disabled (security none),
+ * Reality/TLS supported, SSH inject + DNSTT
  * fields included, plus .nex export (lock/expiry).
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -598,9 +598,9 @@ fun EditConfigScreen(
                 Text(
                     when (security) {
                         Security.NONE ->
-                            tr("TLS disabled → security=none, runs on the legacy core (for no-TLS servers).")
-                        Security.TLS -> tr("TLS enabled → runs on the modern core.")
-                        Security.REALITY -> tr("Reality → runs on the modern core.")
+                            tr("TLS disabled → security=none (for no-TLS servers).")
+                        Security.TLS -> tr("TLS enabled.")
+                        Security.REALITY -> tr("Reality enabled.")
                     },
                     fontSize = 12.sp, color = NexColors.TextSecondary,
                 )

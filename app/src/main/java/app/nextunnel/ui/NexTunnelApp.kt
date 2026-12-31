@@ -442,7 +442,14 @@ fun NexTunnelApp(
         ThemeMode.Light -> false
         ThemeMode.Dark -> true
     }
-    remember(dark, dynamicColors) { NexColors.apply(dark, dynamicColors); true }
+    val dynScheme = if (dynamicColors && android.os.Build.VERSION.SDK_INT >= 31) {
+        if (dark) androidx.compose.material3.dynamicDarkColorScheme(context)
+        else androidx.compose.material3.dynamicLightColorScheme(context)
+    } else null
+    remember(dark, dynamicColors, dynScheme) {
+        NexColors.apply(dark, dynamicColors, dynScheme?.primary, dynScheme?.onPrimary, dynScheme?.primary)
+        true
+    }
     val view = androidx.compose.ui.platform.LocalView.current
     androidx.compose.runtime.SideEffect {
         val window = (view.context as? android.app.Activity)?.window
@@ -562,6 +569,12 @@ fun NexTunnelApp(
                             onImport = { imported -> importConfigs(imported, selectIfEmpty = true) },
                             onDuplicate = { config ->
                                 configs.add(config); persist(); toast(tr("Config duplicated"))
+                            },
+                            onReorder = { from, to ->
+                                if (from in configs.indices && to in configs.indices) {
+                                    configs.add(to, configs.removeAt(from))
+                                    persist()
+                                }
                             },
                             onDelete = { config ->
                                 configs.removeAll { it.id == config.id }

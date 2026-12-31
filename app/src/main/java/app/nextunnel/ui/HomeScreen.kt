@@ -170,7 +170,6 @@ internal fun HomeScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MiniTag("SOCKS :$localPort")
-                        if (selected != null && !selected.locked) MiniTag(selected.coreLabel)
                     }
                 }
             }
@@ -295,7 +294,7 @@ internal fun MiniTag(text: String) {
         color = NexColors.AccentSoft, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(NexColors.Accent.copy(alpha = 0.35f))
+            .background(NexColors.Accent.copy(alpha = 0.16f))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
 }

@@ -84,7 +84,7 @@ internal fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, upd
         label = "navLogsProgress",
     )
     val spacing = 4.dp
-    val capsuleColor = NexColors.SurfaceVariant.copy(alpha = 0.55f)
+    val capsuleColor = NexColors.Accent.copy(alpha = 0.20f)
     val capsuleAlpha by animateFloatAsState(
         targetValue = if (editing) 0f else 1f,
         animationSpec = tween(200, easing = NexMotionEasing),
@@ -110,7 +110,7 @@ internal fun BottomNav(current: Tab, editing: Boolean, logsEnabled: Boolean, upd
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
             .navigationGlass()
-            .border(1.dp, NexColors.Border.copy(alpha = 0.45f), RoundedCornerShape(32.dp))
+            .border(1.dp, NexColors.Border.copy(alpha = 0.8f), RoundedCornerShape(32.dp))
             .padding(6.dp)
             .selectableGroup()
             .drawBehind {

@@ -153,7 +153,7 @@ internal fun SettingsScreen(
                     ) { onThemeMode(ThemeMode.Dark) }
                 }
             }
-            ToggleRow(tr("Calm colors"), dynamicColors, tr("Calm slate tones instead of bright mint"), R.drawable.ic_tabler_palette) { onDynamicColors(it) }
+            ToggleRow(tr("Dynamic colors"), dynamicColors, tr("Accent color from your wallpaper"), R.drawable.ic_tabler_palette) { onDynamicColors(it) }
             var languageMenu by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier.fillMaxWidth()
@@ -211,7 +211,7 @@ internal fun SettingsScreen(
                                         {
                                             Icon(
                                                 painterResource(R.drawable.ic_tabler_check), null,
-                                                tint = NexColors.Accent, modifier = Modifier.size(18.dp),
+                                                tint = NexColors.AccentSoft, modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     } else null,

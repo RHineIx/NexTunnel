@@ -10,6 +10,13 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +43,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +55,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -78,6 +98,7 @@ internal fun ConfigsScreen(
     onDuplicate: (TunnelConfig) -> Unit,
     onDelete: (TunnelConfig) -> Unit,
     onPing: (Long, Int) -> Unit,
+    onReorder: (Int, Int) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -88,6 +109,41 @@ internal fun ConfigsScreen(
     var qrTarget by remember { mutableStateOf<TunnelConfig?>(null) }
     var scanOpen by remember { mutableStateOf(false) }
     var pinging by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // Long-press drag reorder: the dragged card follows the finger while
+    // neighbours swap live once it crosses half their height.
+    var draggingId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    // After release the card springs from its drop offset into place
+    // instead of snapping; settlingId keeps it raised while it lands.
+    var settlingId by remember { mutableStateOf<Long?>(null) }
+    var settleOffsetY by remember { mutableFloatStateOf(0f) }
+    val cardHeights = remember { mutableStateMapOf<Long, Int>() }
+    val reducedMotion = rememberReducedMotion()
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
+    fun endDrag() {
+        val id = draggingId ?: return
+        draggingId = null
+        if (reducedMotion || dragOffsetY == 0f) {
+            dragOffsetY = 0f
+            return
+        }
+        settlingId = id
+        settleOffsetY = dragOffsetY
+        dragOffsetY = 0f
+        scope.launch {
+            animate(
+                initialValue = settleOffsetY,
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            ) { value, _ -> settleOffsetY = value }
+            if (settlingId == id) settlingId = null
+        }
+    }
 
     fun ping(config: TunnelConfig) {
         if (config.id in pinging) return
@@ -418,14 +474,66 @@ internal fun ConfigsScreen(
         }
 
         configs.forEachIndexed { index, config ->
+          key(config.id) {
             val isSelected = config.id == selectedId
             val cardBorder by animateColorAsState(
                 if (isSelected) NexColors.AccentSoft else Color.Transparent,
                 tween(220, easing = NexMotionEasing), label = "configBorder",
             )
+            val isDragging = draggingId == config.id
+            val isSettling = settlingId == config.id
+            // Neighbour slide (FLIP): when a swap moves this card to a new
+            // index, start it visually where it was and spring to place,
+            // so neighbours glide instead of jumping.
+            val flip = remember { Animatable(0f) }
+            var prevIndex by remember { mutableIntStateOf(index) }
+            LaunchedEffect(index) {
+                if (prevIndex != index) {
+                    val delta = prevIndex - index
+                    prevIndex = index
+                    if (!isDragging && !reducedMotion) {
+                        val step = (cardHeights[draggingId ?: config.id] ?: cardHeights[config.id] ?: 0) +
+                            with(density) { 12.dp.toPx() }
+                        flip.snapTo(flip.value + delta * step)
+                        flip.animateTo(
+                            0f,
+                            spring(
+                                dampingRatio = 0.85f,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        )
+                    }
+                }
+            }
+            val liftScale by animateFloatAsState(
+                targetValue = if (isDragging && !reducedMotion) 1.03f else 1f,
+                animationSpec = if (reducedMotion) snap() else spring(
+                    dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium,
+                ),
+                label = "dragScale",
+            )
+            val liftShadow by animateDpAsState(
+                targetValue = if (isDragging) 16.dp else 0.dp,
+                animationSpec = if (reducedMotion) snap() else spring(
+                    dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium,
+                ),
+                label = "dragShadow",
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .zIndex(if (isDragging || isSettling) 1f else 0f)
+                    .graphicsLayer {
+                        translationY = when {
+                            isDragging -> dragOffsetY
+                            isSettling -> settleOffsetY
+                            else -> flip.value
+                        }
+                        scaleX = liftScale
+                        scaleY = liftScale
+                    }
+                    .shadow(liftShadow, RoundedCornerShape(24.dp))
+                    .onGloballyPositioned { cardHeights[config.id] = it.size.height }
                     .cardEntrance(index + 1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
@@ -442,6 +550,40 @@ internal fun ConfigsScreen(
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .pressFeedback(cardPress)
+                        .pointerInput(config.id) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    draggingId = config.id
+                                    dragOffsetY = 0f
+                                    settlingId = null
+                                    haptics.performHapticFeedback(
+                                        HapticFeedbackType.LongPress,
+                                    )
+                                },
+                                onDragEnd = { endDrag() },
+                                onDragCancel = { endDrag() },
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragOffsetY += dragAmount.y
+                                val from = configs.indexOfFirst { it.id == config.id }
+                                if (from >= 0) {
+                                    val gapPx = 12.dp.toPx()
+                                    if (dragOffsetY > 0 && from < configs.lastIndex) {
+                                        val nextH = (cardHeights[configs[from + 1].id] ?: 0) + gapPx
+                                        if (nextH > gapPx && dragOffsetY > nextH / 2) {
+                                            onReorder(from, from + 1)
+                                            dragOffsetY -= nextH
+                                        }
+                                    } else if (dragOffsetY < 0 && from > 0) {
+                                        val prevH = (cardHeights[configs[from - 1].id] ?: 0) + gapPx
+                                        if (prevH > gapPx && dragOffsetY < -prevH / 2) {
+                                            onReorder(from, from - 1)
+                                            dragOffsetY += prevH
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         .selectable(
                             selected = isSelected,
                             interactionSource = cardPress,
@@ -502,7 +644,6 @@ internal fun ConfigsScreen(
                             },
                             fontSize = 13.sp, fontWeight = FontWeight.Bold, color = NexColors.Teal,
                         )
-                        if (!config.locked) Text(config.coreLabel, fontSize = 11.sp, color = NexColors.TextSecondary)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -537,6 +678,7 @@ internal fun ConfigsScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
+          }
         }
 
         PrimaryButton(R.drawable.ic_tabler_plus, tr("Add manually"), Modifier.cardEntrance(configs.size.coerceAtLeast(1) + 1), onAdd)

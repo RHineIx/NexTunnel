@@ -188,7 +188,7 @@ internal fun PerAppPicker(onBack: () -> Unit) {
                                 )
                                 Icon(
                                     painterResource(R.drawable.ic_tabler_check), null,
-                                    tint = NexColors.OnAccent,
+                                    tint = NexColors.Background,
                                     modifier = Modifier.size(14.dp)
                                         .graphicsLayer {
                                             alpha = checkAlpha
