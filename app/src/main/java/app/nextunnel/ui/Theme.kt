@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Typography
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,7 +70,10 @@ object NexColors {
     var Sky by mutableStateOf(Color(0xFF7DD3FC))
     var Danger by mutableStateOf(Color(0xFFF87171))
 
-    fun apply(dark: Boolean, dynamic: Boolean) {
+    // [calm] picks the slate accent; off keeps the bright mint brand.
+    // (Named "dynamic colors" in older UI, but nothing follows the
+    // wallpaper — the honest label is "Calm colors".)
+    fun apply(dark: Boolean, calm: Boolean) {
         if (dark) {
             Background = Color(0xFF0A0B0E)
             Surface = Color(0xFF15181F)
@@ -103,7 +105,9 @@ object NexColors {
             Sky = Color(0xFF0369A1)
             Danger = Color(0xFFB91C1C)
         }
-        if (dynamic) {
+        if (calm) {
+            // White on the slate accent in both modes; the mint accent
+            // below is bright, so it takes near-black instead.
             OnAccent = Color.White
             Accent = Color(0xFF46587A)
             // AccentSoft is used for text/icons/borders, so on light it

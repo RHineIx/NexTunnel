@@ -42,7 +42,6 @@ object ConfigBuilder {
         )
         root.put(
             "outbounds", JSONArray().put(outbound(c))
-                .put(JSONObject().put("tag", "direct").put("protocol", "freedom"))
                 .put(JSONObject().put("tag", "dns-out").put("protocol", "dns"))
                 .put(JSONObject().put("tag", "block").put("protocol", "blackhole")),
         )
@@ -70,9 +69,9 @@ object ConfigBuilder {
             "policy", JSONObject().put(
                 "levels", JSONObject().put(
                     "0", JSONObject()
-                        .put("handshake", 4).put("connIdle", 300)
-                        .put("uplinkOnly", 1).put("downlinkOnly", 1)
-                        .put("bufferSize", 512),
+                        .put("handshake", 8).put("connIdle", 300)
+                        .put("uplinkOnly", 5).put("downlinkOnly", 5)
+                        .put("bufferSize", 256),
                 ),
             ).put("system", JSONObject().put("statsOutboundUplink", false)),
         )
@@ -127,7 +126,9 @@ object ConfigBuilder {
                         .put("method", c.method).put("password", c.password).put("uot", true),
                 )))
             }
-            else -> o.put("protocol", "freedom")
+            // Never silently fall through to a direct connection:
+            // SSH/DNSTT reaching the Xray builder is a bug, fail loud.
+            else -> throw IllegalArgumentException("Protocol ${c.protocol} does not belong in Xray config")
         }
         o.put("streamSettings", streamSettings(c))
         // Mux follows the editor toggle (default off) so it can be
@@ -222,7 +223,10 @@ object ConfigBuilder {
             .put("listen", "$listen:$socksPort")
             .put("socksUser", socksUser).put("socksPass", socksPass)
             .put("knownHostsFile", knownHostsFile)
-            .put("bufferSize", c.bufferSize.coerceIn(4096, 262144))
+            // Pinned host key only when the fingerprint field actually
+            // holds one (it normally carries a TLS fingerprint name).
+            .put("hostKeyFingerprint", c.fingerprint.takeIf { it.startsWith("SHA256:") } ?: "")
+            .put("bufferSize", c.bufferSize.coerceIn(4096, 65536))
             .put("injectPort", c.injectPort)
             .toString(2)
     }

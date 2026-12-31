@@ -49,8 +49,9 @@ type Config struct {
 }
 
 const (
-	maxBufferSize  = 256 * 1024
+	maxBufferSize  = 64 * 1024
 	maxConnections = 256
+	maxDNSRelay    = 32
 )
 
 var cfg Config
@@ -58,6 +59,11 @@ var client *ssh.Client
 var clientMu sync.Mutex
 var knownHostsMu sync.Mutex
 var connSem = make(chan struct{}, maxConnections)
+var dnsSem = make(chan struct{}, maxDNSRelay)
+
+// Single-flight SSH client creation: one goroutine builds outside
+// clientMu while the rest wait on the channel.
+var creating chan struct{}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -94,6 +100,9 @@ func main() {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			// Permanent errors (fd exhaustion, closed listener)
+			// must not spin a CPU core.
+			time.Sleep(100 * time.Millisecond)
 			continue
 		}
 		select {
@@ -123,7 +132,8 @@ func dialRaw() (net.Conn, error) {
 		dialPort = cfg.InjectPort
 	}
 	target := net.JoinHostPort(cfg.Server, strconv.Itoa(dialPort))
-	d := net.Dialer{Timeout: 20 * time.Second}
+	d := net.Dialer{Timeout: 15 * time.Second}
+	deadline := time.Now().Add(20 * time.Second)
 	var conn net.Conn
 	var err error
 	if cfg.ProxyHost != "" && cfg.ProxyPort > 0 {
@@ -136,6 +146,7 @@ func dialRaw() (net.Conn, error) {
 		if payload == "" {
 			payload = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n"
 		}
+		conn.SetDeadline(deadline)
 		if _, err := io.WriteString(conn, payload); err != nil {
 			conn.Close()
 			return nil, err
@@ -154,6 +165,7 @@ func dialRaw() (net.Conn, error) {
 		if cfg.Mode == "payload" || cfg.Mode == "payload_sni" {
 			payload := expandPayload(cfg.Payload, target)
 			if payload != "" {
+				conn.SetWriteDeadline(deadline)
 				if _, err := io.WriteString(conn, payload); err != nil {
 					conn.Close()
 					return nil, err
@@ -173,12 +185,14 @@ func dialRaw() (net.Conn, error) {
 			sni = cfg.Server
 		}
 		tconn := tls.Client(conn, &tls.Config{ServerName: sni, InsecureSkipVerify: true})
+		conn.SetDeadline(deadline)
 		if err := tconn.Handshake(); err != nil {
 			conn.Close()
 			return nil, fmt.Errorf("tls/sni handshake: %w", err)
 		}
 		conn = tconn
 	}
+	conn.SetDeadline(time.Time{})
 	return conn, nil
 }
 
@@ -201,30 +215,47 @@ func expandPayload(p, target string) string {
 
 func readHTTPResponse(conn net.Conn) (net.Conn, error) {
 	br := bufio.NewReader(conn)
-	status, err := br.ReadString('\n')
+	readLine := func() (string, error) {
+		var line []byte
+		for {
+			chunk, err := br.ReadSlice('\n')
+			line = append(line, chunk...)
+			if len(line) > 8192 {
+				return "", fmt.Errorf("inject response line too long")
+			}
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			return string(line), err
+		}
+	}
+	status, err := readLine()
 	if err != nil {
 		return nil, err
 	}
 	if !strings.Contains(status, "200") && !strings.Contains(status, "101") {
-		// Some inject servers answer with other codes then pass through;
-		// only treat a missing HTTP marker as fatal.
 		if !strings.HasPrefix(status, "HTTP/") {
 			return nil, fmt.Errorf("unexpected inject response: %s", strings.TrimSpace(status))
 		}
 	}
-	for {
-		line, err := br.ReadString('\n')
+	total := len(status)
+	for i := 0; i < 100; i++ {
+		line, err := readLine()
 		if err != nil {
 			return nil, err
 		}
+		total += len(line)
+		if total > 65536 {
+			return nil, fmt.Errorf("inject response headers too large")
+		}
 		if line == "\r\n" || line == "\n" {
-			break
+			if br.Buffered() > 0 {
+				return &bufferedConn{Conn: conn, r: io.MultiReader(br, conn)}, nil
+			}
+			return conn, nil
 		}
 	}
-	if br.Buffered() > 0 {
-		return &bufferedConn{Conn: conn, r: io.MultiReader(br, conn)}, nil
-	}
-	return conn, nil
+	return nil, fmt.Errorf("inject response: too many headers")
 }
 
 // normalizeFingerprint accepts a pinned fingerprint with or without the
@@ -313,35 +344,46 @@ func probeClient(c *ssh.Client) bool {
 }
 
 func sshClient() (*ssh.Client, error) {
-	// Probe the existing client WITHOUT holding clientMu, so a hung
-	// connection cannot block every new SOCKS request behind the mutex.
-	clientMu.Lock()
-	existing := client
-	clientMu.Unlock()
-	if existing != nil {
-		if probeClient(existing) {
-			clientMu.Lock()
-			current := client
+	for {
+		clientMu.Lock()
+		if client != nil {
+			c := client
 			clientMu.Unlock()
-			if current != nil {
-				return current, nil
-			}
-			// Another goroutine cleared it meanwhile; fall through
-			// to create a fresh one under the lock below.
-		} else {
-			clientMu.Lock()
-			if client == existing {
-				client.Close()
-				client = nil
-			}
-			clientMu.Unlock()
+			return c, nil
 		}
+		if creating != nil {
+			wait := creating
+			clientMu.Unlock()
+			<-wait
+			continue
+		}
+		done := make(chan struct{})
+		creating = done
+		clientMu.Unlock()
+
+		// Build WITHOUT holding clientMu: a hung dial/handshake
+		// must not block every other request behind the mutex.
+		c, err := buildSSHClient()
+
+		clientMu.Lock()
+		if err == nil && client == nil {
+			client = c
+			go keepaliveLoop(c)
+		} else if c != nil {
+			c.Close()
+			c = client
+		}
+		creating = nil
+		close(done)
+		clientMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
 	}
-	clientMu.Lock()
-	defer clientMu.Unlock()
-	if client != nil {
-		return client, nil
-	}
+}
+
+func buildSSHClient() (*ssh.Client, error) {
 	auth := []ssh.AuthMethod{}
 	if cfg.Password != "" {
 		auth = append(auth, ssh.Password(cfg.Password))
@@ -361,15 +403,92 @@ func sshClient() (*ssh.Client, error) {
 		User:            cfg.Username,
 		Auth:            auth,
 		HostKeyCallback: hostKeyCallback(),
-		Timeout:         20 * time.Second,
+		Timeout:         15 * time.Second,
 	}
+	raw.SetDeadline(time.Now().Add(20 * time.Second))
 	c, chans, reqs, err := ssh.NewClientConn(raw, net.JoinHostPort(cfg.Server, strconv.Itoa(cfg.Port)), conf)
 	if err != nil {
+		raw.Close()
 		return nil, err
 	}
-	client = ssh.NewClient(c, chans, reqs)
+	raw.SetDeadline(time.Time{})
 	fmt.Println("SSH connected to", cfg.Server)
-	return client, nil
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// One periodic probe per client instead of a keepalive round-trip
+// on every SOCKS connection and DNS query.
+func keepaliveLoop(c *ssh.Client) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		clientMu.Lock()
+		current := client == c
+		clientMu.Unlock()
+		if !current {
+			return
+		}
+		if !probeClient(c) {
+			clientMu.Lock()
+			if client == c {
+				client = nil
+			}
+			clientMu.Unlock()
+			c.Close()
+			return
+		}
+	}
+}
+
+// dialRemote dials through SSH with a deadline (Client.Dial has
+// none) and one retry on a fresh client if the cached one is dead.
+func dialRemote(addr string) (net.Conn, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		cl, err := sshClient()
+		if err != nil {
+			return nil, err
+		}
+		type result struct {
+			conn net.Conn
+			err  error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			conn, err := cl.Dial("tcp", addr)
+			ch <- result{conn, err}
+		}()
+		select {
+		case r := <-ch:
+			if r.err == nil {
+				return r.conn, nil
+			}
+			if attempt == 1 {
+				return nil, r.err
+			}
+			clientMu.Lock()
+			if client == cl {
+				client = nil
+			}
+			clientMu.Unlock()
+			cl.Close()
+		case <-time.After(15 * time.Second):
+			go func() {
+				if r := <-ch; r.conn != nil {
+					r.conn.Close()
+				}
+			}()
+			if attempt == 1 {
+				return nil, fmt.Errorf("ssh dial timeout")
+			}
+			clientMu.Lock()
+			if client == cl {
+				client = nil
+			}
+			clientMu.Unlock()
+			cl.Close()
+		}
+	}
+	return nil, fmt.Errorf("ssh dial failed")
 }
 
 // socksAuth runs the SOCKS5 greeting and, when session credentials are
@@ -460,7 +579,11 @@ func handleSocks(conn net.Conn) {
 	if _, err := io.ReadFull(conn, buf[:4]); err != nil {
 		return
 	}
-	if buf[1] != 0x01 { // only CONNECT; UDP not supported over SSH
+	if buf[1] == 0x03 { // UDP ASSOCIATE: DNS relayed over TCP via SSH
+		handleUDPAssociate(conn, buf)
+		return
+	}
+	if buf[1] != 0x01 { // only CONNECT + UDP ASSOCIATE
 		conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -492,12 +615,7 @@ func handleSocks(conn net.Conn) {
 		return
 	}
 	port := binary.BigEndian.Uint16(buf[:2])
-	cl, err := sshClient()
-	if err != nil {
-		conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	remote, err := cl.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	remote, err := dialRemote(net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
@@ -512,10 +630,144 @@ func handleSocks(conn net.Conn) {
 	if bufSize > maxBufferSize {
 		bufSize = maxBufferSize
 	}
+	// Half-close aware relay: EOF in one direction sends FIN to
+	// the peer and keeps the other direction open for the reply.
 	done := make(chan struct{}, 2)
-	go func() { io.CopyBuffer(remote, conn, make([]byte, bufSize)); done <- struct{}{} }()
-	go func() { io.CopyBuffer(conn, remote, make([]byte, bufSize)); done <- struct{}{} }()
+	relay := func(dst, src net.Conn) {
+		io.CopyBuffer(dst, src, make([]byte, bufSize))
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			cw.CloseWrite()
+		} else {
+			dst.Close()
+		}
+		done <- struct{}{}
+	}
+	go relay(remote, conn)
+	go relay(conn, remote)
 	<-done
+	// Bound the wait for the surviving direction.
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	remote.SetDeadline(time.Now().Add(30 * time.Second))
+	<-done
+}
+
+// SSH carries no UDP. DNS (the UDP that matters) is relayed as
+// DNS-over-TCP through the SSH connection; other UDP is dropped
+// immediately instead of hanging until a long timeout.
+func handleUDPAssociate(conn net.Conn, buf []byte) {
+	// Consume the requested bind address/port.
+	switch buf[3] {
+	case 0x01:
+		if _, err := io.ReadFull(conn, buf[:6]); err != nil {
+			return
+		}
+	case 0x03:
+		if _, err := io.ReadFull(conn, buf[:1]); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(conn, buf[:int(buf[0])+2]); err != nil {
+			return
+		}
+	case 0x04:
+		if _, err := io.ReadFull(conn, buf[:18]); err != nil {
+			return
+		}
+	default:
+		return
+	}
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer udp.Close()
+	port := udp.LocalAddr().(*net.UDPAddr).Port
+	conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, byte(port >> 8), byte(port)})
+	conn.SetDeadline(time.Time{})
+	// Association lives as long as the TCP control connection.
+	go func() {
+		io.Copy(io.Discard, conn)
+		udp.Close()
+	}()
+	packet := make([]byte, 65535)
+	var boundSrc net.Addr
+	for {
+		n, src, err := udp.ReadFrom(packet)
+		if err != nil {
+			return
+		}
+		// Only the authenticated association owner may use the
+		// relay: bind the first source, drop everyone else.
+		if boundSrc == nil {
+			boundSrc = src
+		} else if src.String() != boundSrc.String() {
+			continue
+		}
+		// SOCKS UDP header: RSV(2) FRAG(1) ATYP DST PORT, then payload.
+		if n < 10 || packet[2] != 0 {
+			continue
+		}
+		var dstIP net.IP
+		headerLen := 0
+		switch packet[3] {
+		case 0x01:
+			dstIP = net.IP(packet[4:8])
+			headerLen = 10
+		case 0x04:
+			if n < 22 {
+				continue
+			}
+			dstIP = net.IP(packet[4:20])
+			headerLen = 22
+		default:
+			continue
+		}
+		dstPort := binary.BigEndian.Uint16(packet[headerLen-2 : headerLen])
+		if dstPort != 53 {
+			continue // non-DNS UDP: drop fast, SSH cannot carry it
+		}
+		query := append([]byte(nil), packet[headerLen:n]...)
+		select {
+		case dnsSem <- struct{}{}:
+			go func() {
+				defer func() { <-dnsSem }()
+				relayDNS(udp, src, dstIP.String(), query)
+			}()
+		default:
+			// Relay saturated: drop instead of unbounded channels.
+		}
+	}
+}
+
+func relayDNS(udp net.PacketConn, src net.Addr, resolver string, query []byte) {
+	remote, err := dialRemote(net.JoinHostPort(resolver, "53"))
+	if err != nil {
+		return
+	}
+	defer remote.Close()
+	remote.SetDeadline(time.Now().Add(10 * time.Second))
+	var lenBuf [2]byte
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(query)))
+	if _, err := remote.Write(append(lenBuf[:], query...)); err != nil {
+		return
+	}
+	if _, err := io.ReadFull(remote, lenBuf[:]); err != nil {
+		return
+	}
+	respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if respLen == 0 || respLen > 65535 {
+		return
+	}
+	resp := make([]byte, respLen)
+	if _, err := io.ReadFull(remote, resp); err != nil {
+		return
+	}
+	ip := net.ParseIP(resolver).To4()
+	if ip == nil {
+		return
+	}
+	header := []byte{0, 0, 0, 0x01, ip[0], ip[1], ip[2], ip[3], 0, 53}
+	udp.WriteTo(append(header, resp...), src)
 }
 
 func fail(err error) {

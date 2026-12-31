@@ -4,12 +4,17 @@ import android.net.Uri
 import android.util.Base64
 import app.nextunnel.model.Protocol
 import app.nextunnel.model.Security
+import app.nextunnel.data.ConfigStore
+import app.nextunnel.model.ConfigValidation
 import app.nextunnel.model.TunnelConfig
 import org.json.JSONObject
 
 object LinkParser {
 
+    private const val MAX_LINK_LENGTH = 262_144
+
     fun parse(link: String): TunnelConfig? {
+        if (link.length > MAX_LINK_LENGTH) return null
         val s = link.trim()
         return try {
             when {
@@ -63,8 +68,15 @@ object LinkParser {
         if (proto == Protocol.VLESS && !uuidRegex.matches(userInfo)) return null
         if (proto == Protocol.TROJAN && userInfo.isBlank()) return null
         val name = uri.fragment?.ifBlank { null } ?: "${proto.label} ${uri.host}"
-        return TunnelConfig(
-            id = System.currentTimeMillis(),
+        val network = ConfigValidation.normalizeNetwork(q(uri, "type").ifBlank { "tcp" })
+            ?: return null
+        // A share link must never silently weaken TLS verification;
+        // the user can enable allowInsecure manually in the editor.
+        val allowInsecure = q(uri, "allowInsecure") == "1" ||
+            q(uri, "allowInsecure").equals("true", true)
+        if (allowInsecure) return null
+        val cfg = TunnelConfig(
+            id = ConfigStore.newId(),
             name = name,
             server = uri.host ?: "",
             port = port,
@@ -73,21 +85,24 @@ object LinkParser {
             detail = "${q(uri, "type").ifBlank { "tcp" }} · ${security.label}",
             uuid = if (proto == Protocol.VLESS) userInfo else "",
             password = if (proto == Protocol.TROJAN) userInfo else "",
-            network = q(uri, "type").ifBlank { "tcp" },
+            network = network,
             sni = q(uri, "sni"),
             host = q(uri, "host"),
             path = q(uri, "path"),
             serviceName = q(uri, "serviceName"),
-            flow = q(uri, "flow"),
-            fingerprint = q(uri, "fp").ifBlank { "chrome" },
+            flow = q(uri, "flow").lowercase(),
+            fingerprint = q(uri, "fp").ifBlank { "chrome" }.lowercase(),
             publicKey = q(uri, "pbk"),
             shortId = q(uri, "sid"),
             spiderX = q(uri, "spx"),
-            encryption = q(uri, "encryption").ifBlank { "none" },
-            allowInsecure = q(uri, "allowInsecure") == "1" || q(uri, "allowInsecure") == "true",
+            encryption = q(uri, "encryption").ifBlank { "none" }.let {
+                if (it.startsWith("mlkem", true)) it else it.lowercase()
+            },
+            allowInsecure = false,
             alpn = q(uri, "alpn").ifBlank { "h2,http/1.1" },
-            headerType = q(uri, "headerType").ifBlank { "none" },
+            headerType = q(uri, "headerType").ifBlank { "none" }.lowercase(),
         )
+        return cfg.takeIf { ConfigValidation.error(it) == null }
     }
 
     private fun parseVmess(s: String): TunnelConfig? {
@@ -103,22 +118,30 @@ object LinkParser {
         val port = if (portRaw.isBlank()) 443 else portRaw.toIntOrNull() ?: return null
         if (!validHostPort(o.optString("add"), port)) return null
         if (!uuidRegex.matches(o.optString("id"))) return null
-        return TunnelConfig(
-            id = System.currentTimeMillis(),
+        val network = ConfigValidation.normalizeNetwork(o.optString("net", "tcp"))
+            ?: return null
+        val alterId = o.optString("aid", "0").ifBlank { "0" }.toIntOrNull() ?: return null
+        val cfg = TunnelConfig(
+            id = ConfigStore.newId(),
             name = o.optString("ps").ifBlank { "VMess ${o.optString("add")}" },
             server = o.optString("add"),
             port = port,
             protocol = Protocol.VMESS,
             security = security,
-            detail = "${o.optString("net", "tcp")} · ${if (tls == "tls") "tls" else "none"}",
+            detail = "$network · ${if (tls == "tls") "tls" else "none"}",
             uuid = o.optString("id"),
-            alterId = o.optString("aid", "0").toIntOrNull() ?: 0,
-            encryption = o.optString("scy", "auto"),
-            network = o.optString("net", "tcp"),
+            alterId = alterId,
+            encryption = o.optString("scy", "auto").lowercase().ifBlank { "auto" },
+            network = network,
             host = o.optString("host"),
             path = o.optString("path"),
             sni = o.optString("sni"),
+            serviceName = o.optString("serviceName"),
+            fingerprint = o.optString("fp").ifBlank { "chrome" }.lowercase(),
+            alpn = o.optString("alpn").ifBlank { "h2,http/1.1" },
+            headerType = o.optString("type").ifBlank { "none" }.lowercase(),
         )
+        return cfg.takeIf { ConfigValidation.error(it) == null }
     }
 
     private fun parseShadowsocks(s: String): TunnelConfig? {
@@ -141,10 +164,10 @@ object LinkParser {
             val method = creds.substringBefore(":")
             val password = creds.substringAfter(":", "")
             val (host, port) = splitHostPort(hostPort) ?: return null
-            if (method.isBlank() || password.isBlank()) return null
+            if (method.lowercase() !in ConfigValidation.shadowsocksMethods || password.isBlank()) return null
             if (!validHostPort(host, port)) return null
             return TunnelConfig(
-                id = System.currentTimeMillis(),
+                id = ConfigStore.newId(),
                 name = name ?: "Shadowsocks $host",
                 server = host,
                 port = port,
@@ -152,7 +175,7 @@ object LinkParser {
                 security = Security.NONE,
                 detail = method,
                 password = password,
-                method = method,
+                method = method.lowercase(),
             )
         }
         // SIP002: userinfo is base64(method:password), or plain
@@ -166,10 +189,10 @@ object LinkParser {
         val method = creds.substringBefore(":")
         val password = creds.substringAfter(":", "")
         val port = if (uri.port > 0) uri.port else 8388
-        if (method.isBlank() || password.isBlank()) return null
+        if (method.lowercase() !in ConfigValidation.shadowsocksMethods || password.isBlank()) return null
         if (!validHostPort(uri.host, port)) return null
         return TunnelConfig(
-            id = System.currentTimeMillis(),
+            id = ConfigStore.newId(),
             name = name ?: "Shadowsocks ${uri.host}",
             server = uri.host ?: "",
             port = port,
@@ -177,7 +200,7 @@ object LinkParser {
             security = Security.NONE,
             detail = method,
             password = password,
-            method = method,
+            method = method.lowercase(),
         )
     }
 
@@ -208,8 +231,8 @@ object LinkParser {
         val port = if (uri.port > 0) uri.port else 22
         if (username.isBlank()) return null
         if (!validHostPort(uri.host, port)) return null
-        return TunnelConfig(
-            id = System.currentTimeMillis(),
+        val cfg = TunnelConfig(
+            id = ConfigStore.newId(),
             name = uri.fragment?.ifBlank { null } ?: "SSH ${uri.host}",
             server = uri.host ?: "",
             port = port,
@@ -220,11 +243,28 @@ object LinkParser {
             // Password may be empty for key-based configs edited later.
             password = userInfo.substringAfter(":", ""),
         )
+        return cfg.takeIf { ConfigValidation.error(it) == null }
     }
 
-    /** Build a shareable link for a config (vless/vmess/trojan/ss/ssh). */
+    /**
+     * Build a shareable link. Throws instead of silently dropping
+     * protection or fields a plain link cannot carry (locked/expiry,
+     * SSH keys/injection, DNSTT, mux) — use .nex export for those.
+     */
     fun toLink(c: TunnelConfig): String {
+        require(!c.locked && c.expiresAt == 0L) {
+            "Locked/expiring configs must be exported as .nex, not a plain link"
+        }
+        require(!c.muxEnabled) { "Mux cannot be carried by a plain link; use .nex" }
+        require(!c.allowInsecure) {
+            "allowInsecure cannot be carried by a plain link; export as .nex"
+        }
+        ConfigValidation.error(c)?.let { throw IllegalArgumentException(it) }
         fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+        fun hostPort(): String {
+            val h = c.server.trim().removeSurrounding("[", "]")
+            return if (h.contains(':')) "[$h]:${c.port}" else "$h:${c.port}"
+        }
         return when (c.protocol) {
             Protocol.VLESS, Protocol.TROJAN -> {
                 val user = if (c.protocol == Protocol.VLESS) c.uuid else enc(c.password)
@@ -242,14 +282,16 @@ object LinkParser {
                 if (c.security != Security.NONE) {
                     params["fp"] = c.fingerprint.ifBlank { "chrome" }
                     if (c.alpn.isNotBlank()) params["alpn"] = c.alpn
-                    if (c.allowInsecure) params["allowInsecure"] = "1"
+                    // allowInsecure is deliberately not exported: importing
+                    // it back is rejected, and weakening TLS verification
+                    // must stay a manual editor choice.
                 }
                 if (c.security == Security.REALITY) {
                     params["pbk"] = c.publicKey; params["sid"] = c.shortId
                     if (c.spiderX.isNotBlank()) params["spx"] = c.spiderX
                 }
                 val qs = params.entries.joinToString("&") { "${it.key}=${enc(it.value)}" }
-                "$scheme://$user@${c.server}:${c.port}?$qs#${enc(c.name)}"
+                "$scheme://$user@${hostPort()}?$qs#${enc(c.name)}"
             }
             Protocol.VMESS -> {
                 val o = JSONObject()
@@ -258,14 +300,23 @@ object LinkParser {
                     .put("net", c.network).put("type", c.headerType).put("host", c.host).put("path", c.path)
                     .put("tls", if (c.security == Security.TLS) "tls" else "")
                     .put("sni", c.sni).put("alpn", c.alpn).put("fp", c.fingerprint)
+                    .put("serviceName", c.serviceName)
                 "vmess://" + Base64.encodeToString(o.toString().toByteArray(), Base64.NO_WRAP)
             }
             Protocol.SHADOWSOCKS -> {
                 val user = Base64.encodeToString("${c.method}:${c.password}".toByteArray(),
                     Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-                "ss://$user@${c.server}:${c.port}#${enc(c.name)}"
+                "ss://$user@${hostPort()}#${enc(c.name)}"
             }
-            else -> "ssh://${enc(c.username)}:${enc(c.password)}@${c.server}:${c.port}#${enc(c.name)}"
+            Protocol.SSH -> {
+                require(c.privateKey.isBlank() && c.injectMode == "direct" &&
+                    c.payload.isBlank() && c.proxyHost.isBlank() && c.injectPort == 0) {
+                    "SSH key/injection configs must be exported as .nex, not a plain link"
+                }
+                "ssh://${enc(c.username)}:${enc(c.password)}@${hostPort()}#${enc(c.name)}"
+            }
+            Protocol.SSH_DNSTT ->
+                throw IllegalArgumentException("SSH + DNSTT must be exported as .nex, not a plain link")
         }
     }
 }

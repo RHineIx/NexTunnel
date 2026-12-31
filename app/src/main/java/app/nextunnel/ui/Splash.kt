@@ -25,7 +25,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -313,7 +316,9 @@ private fun PermissionsScreen(onDone: () -> Unit) {
 
     Column(
         Modifier.fillMaxSize().background(NexColors.Background)
-            .statusBarsPadding().padding(horizontal = 20.dp, vertical = 24.dp),
+            .statusBarsPadding().navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 24.dp),
     ) {
         Text(
             tr("Permissions"),
@@ -323,7 +328,7 @@ private fun PermissionsScreen(onDone: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "NexTunnel needs a few permissions to keep your tunnel running. " +
+            tr("NexTunnel needs a few permissions to keep your tunnel running.") + " " +
                 tr("You can change them anytime in Settings."),
             color = NexColors.TextSecondary,
             fontSize = 14.sp,
@@ -364,10 +369,25 @@ private fun PermissionsScreen(onDone: () -> Unit) {
                 VpnService.prepare(context)?.let { vpnLauncher.launch(it) }
             }
         }
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(32.dp))
+        // Continue is the filled primary action; Skip is a quiet text
+        // action, offered only while something is still ungranted.
+        // The slot keeps a fixed height so Continue does not jump
+        // when the last permission is granted and Skip disappears.
         PrimaryButton(R.drawable.ic_tabler_check, tr("Continue")) { onDone() }
-        TextButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) {
-            Text(tr("Skip for now"), color = NexColors.TextSecondary)
+        Box(
+            Modifier.fillMaxWidth().height(48.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!(notifGranted && batteryGranted && vpnGranted)) {
+                TextButton(onClick = onDone) {
+                    Text(
+                        tr("Skip for now"),
+                        color = NexColors.TextSecondary,
+                        fontSize = 13.5.sp,
+                    )
+                }
+            }
         }
     }
 }

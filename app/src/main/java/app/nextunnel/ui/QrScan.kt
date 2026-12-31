@@ -132,8 +132,16 @@ private fun ScanButton(icon: Int, label: String, onClick: () -> Unit) {
 private fun CameraPreview(flash: Boolean, onResult: (String) -> Unit) {
     val context = LocalContext.current
     val done = remember { AtomicBoolean(false) }
-    val controller = remember { CameraController(context) { text ->
-        if (done.compareAndSet(false, true)) onResult(text)
+    val controller = remember { CameraController(context, onError = {
+        android.widget.Toast.makeText(
+            context, tr("Camera failed to start"), android.widget.Toast.LENGTH_LONG,
+        ).show()
+    }) { text ->
+        // Ignore foreign barcodes instead of closing on any code.
+        val t = text.trim()
+        val configLike = listOf("nex://", "vless://", "vmess://", "trojan://", "ss://", "ssh://")
+            .any { t.startsWith(it, ignoreCase = true) }
+        if (configLike && done.compareAndSet(false, true)) onResult(text)
     } }
     DisposableEffect(Unit) { onDispose { controller.close() } }
     LaunchedEffect(flash) { controller.setFlash(flash) }
@@ -162,6 +170,7 @@ private fun CameraPreview(flash: Boolean, onResult: (String) -> Unit) {
 
 private class CameraController(
     private val context: Context,
+    private val onError: () -> Unit = {},
     private val onDecoded: (String) -> Unit,
 ) {
     private val thread = HandlerThread("qr-scan").apply { start() }
@@ -178,7 +187,7 @@ private class CameraController(
         val cameraId = manager.cameraIdList.firstOrNull { id ->
             manager.getCameraCharacteristics(id)
                 .get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: manager.cameraIdList.firstOrNull() ?: return
+        } ?: manager.cameraIdList.firstOrNull() ?: run { onError(); return }
         val characteristics = manager.getCameraCharacteristics(cameraId)
         val sizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
@@ -220,13 +229,14 @@ private class CameraController(
                             session = s
                             startRepeating(camera, s, previewSurface)
                         }
-                        override fun onConfigureFailed(s: CameraCaptureSession) = Unit
+                        override fun onConfigureFailed(s: CameraCaptureSession) { onError() }
                     }, handler)
                 }
                 override fun onDisconnected(camera: CameraDevice) = camera.close()
-                override fun onError(camera: CameraDevice, error: Int) = camera.close()
+                override fun onError(camera: CameraDevice, error: Int) { camera.close(); onError() }
             }, handler)
         } catch (_: SecurityException) {
+            onError()
             // Permission revoked between check and open; screen stays black.
         }
     }

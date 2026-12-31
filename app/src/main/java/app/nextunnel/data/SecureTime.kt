@@ -37,6 +37,8 @@ object SecureTime {
     private var lastPersistElapsed = 0L
     private var suspectOffset = 0L
     private var suspectSinceElapsed = 0L
+    private var legacyPresent = false
+    private var sealedLoaded = false
 
     private fun key(): javax.crypto.SecretKey {
         val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -81,15 +83,42 @@ object SecureTime {
         if (loaded) return
         loaded = true
         lastPersistElapsed = SystemClock.elapsedRealtime() - PERSIST_INTERVAL_MS
-        maxSeen = Settings.getLong(ctx, "maxSeenTime", 0L) // legacy floor
+        val legacy = Settings.getLong(ctx, "maxSeenTime", 0L)
+        legacyPresent = legacy > 0
         val stored = Settings.getString(ctx, "secureTime", "")
         if (stored.isNotBlank()) {
             val parts = unseal(stored)?.split(":")?.mapNotNull { it.toLongOrNull() }
             if (parts != null && parts.size == 3) {
                 anchorWall = parts[0]
                 anchorElapsed = parts[1]
-                maxSeen = maxOf(maxSeen, parts[2])
+                maxSeen = parts[2]
+                sealedLoaded = true
+                // The sealed anchor is authoritative; the plaintext legacy
+                // floor is only a one-time migration source and is removed
+                // on the next persist so it cannot be edited upward.
+                return
             }
+        }
+        maxSeen = legacy // migration floor until first sealed persist
+    }
+
+    /** Anchor effective time to a .nex issue time, so clearing app data
+     *  and rolling the clock back cannot resurrect an expired config
+     *  that was issued after the rolled-back time. Far-future values
+     *  are rejected by the caller and re-checked here. */
+    @Synchronized
+    fun observeIssuedAt(ctx: Context, issuedAt: Long) {
+        if (issuedAt <= 0) return
+        val wall = System.currentTimeMillis()
+        if (issuedAt > wall + 7L * 24 * 3600_000L) return // clock-skew allowance only
+        load(ctx)
+        if (issuedAt > maxSeen) {
+            maxSeen = issuedAt
+            if (anchorWall < issuedAt) {
+                anchorWall = issuedAt
+                anchorElapsed = SystemClock.elapsedRealtime()
+            }
+            persist(ctx)
         }
     }
 
@@ -100,8 +129,10 @@ object SecureTime {
         if (!loaded || anchorWall == 0L) return
         ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
             .putString("secureTime", seal("$anchorWall:$anchorElapsed:$maxSeen"))
-            .putLong("maxSeenTime", maxSeen)
+            .remove("maxSeenTime")
             .commit()
+        legacyPresent = false
+        sealedLoaded = true
         lastPersistElapsed = SystemClock.elapsedRealtime()
     }
 
@@ -115,21 +146,26 @@ object SecureTime {
             anchorWall + (elapsed - anchorElapsed)
         } else 0L
         var trustedWall = wall
-        if (expected > 0 && wall > expected + TOLERANCE_MS) {
+        // After a reboot there is no elapsed expectation; a wall clock
+        // set far past maxSeen must also prove itself for JUMP_CONFIRM_MS
+        // before it can poison maxSeen.
+        val jumpBase = if (expected > 0) expected else maxSeen
+        if (jumpBase > 0 && wall > jumpBase + TOLERANCE_MS) {
+            val capped = jumpBase + TOLERANCE_MS
             // Forward jump: cap at expected+tolerance until the same
             // offset is observed consistently for JUMP_CONFIRM_MS.
-            val offset = wall - expected
+            val offset = wall - jumpBase
             when {
                 suspectOffset == 0L ||
                     kotlin.math.abs(offset - suspectOffset) > TOLERANCE_MS -> {
                     suspectOffset = offset
                     suspectSinceElapsed = elapsed
-                    trustedWall = expected + TOLERANCE_MS
+                    trustedWall = capped
                 }
                 elapsed - suspectSinceElapsed >= JUMP_CONFIRM_MS -> {
                     suspectOffset = 0L // confirmed: believe the wall clock
                 }
-                else -> trustedWall = expected + TOLERANCE_MS
+                else -> trustedWall = capped
             }
         } else {
             suspectOffset = 0L

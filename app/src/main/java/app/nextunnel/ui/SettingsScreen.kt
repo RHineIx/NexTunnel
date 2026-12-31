@@ -1,51 +1,23 @@
 package app.nextunnel.ui
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.net.VpnService
-import android.os.Build
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
@@ -55,123 +27,52 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.Layout
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
 import app.nextunnel.R
-import app.nextunnel.data.ConfigStore
 import app.nextunnel.data.Settings
-import app.nextunnel.engine.EngineManager
-import app.nextunnel.engine.LinkParser
-import app.nextunnel.engine.LogLine
-import app.nextunnel.engine.TunnelState
 import app.nextunnel.engine.UpdateInfo
 import app.nextunnel.engine.UpdateManager
-import app.nextunnel.model.Protocol
-import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
-import app.nextunnel.service.NexVpnService
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeWriter
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import java.net.InetSocketAddress
-import java.net.Socket
-import kotlin.math.abs
-import kotlin.math.roundToInt
 @Composable
 internal fun SettingsScreen(
     onOpenApps: () -> Unit,
@@ -198,6 +99,11 @@ internal fun SettingsScreen(
     var localPort by remember { mutableStateOf(Settings.getInt(context, "localPort", 10808).toString()) }
     var dns1 by remember { mutableStateOf(Settings.getString(context, "dns1", "1.1.1.1")) }
     var dns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
+    // Last values actually persisted: valid edits save immediately, so
+    // an invalid field can name the value that is still in effect.
+    var savedPort by remember { mutableStateOf(Settings.getInt(context, "localPort", 10808)) }
+    var savedDns1 by remember { mutableStateOf(Settings.getString(context, "dns1", "1.1.1.1")) }
+    var savedDns2 by remember { mutableStateOf(Settings.getString(context, "dns2", "9.9.9.9")) }
     fun validDns(v: String): Boolean {
         val t = v.trim()
         if (t.isEmpty()) return false
@@ -208,10 +114,17 @@ internal fun SettingsScreen(
         return parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }
     }
     val portError = if (localPort.toIntOrNull() in 1024..65535) ""
-        else tr("Port must be 1024–65535")
-    val dns1Error = if (validDns(dns1)) "" else tr("Enter an IPv4 address or https:// DoH URL")
-    val dns2Error = if (validDns(dns2)) "" else tr("Enter an IPv4 address or https:// DoH URL")
-    val perAppCount = remember { Settings.getStringSet(context, "perAppPackages").size }
+        else tr("Port must be 1024–65535") + " · " + trf("Not saved — still using %s", savedPort)
+    val dns1Error = if (validDns(dns1)) ""
+        else tr("Enter an IPv4 address or https:// DoH URL") + " · " +
+            trf("Not saved — still using %s", savedDns1)
+    val dns2Error = if (validDns(dns2)) ""
+        else tr("Enter an IPv4 address or https:// DoH URL") + " · " +
+            trf("Not saved — still using %s", savedDns2)
+    // Read on every recomposition (returning from the app picker
+    // recomposes this screen); the set itself keys the icon cache.
+    val perAppPackages = Settings.getStringSet(context, "perAppPackages")
+    val perAppCount = perAppPackages.size
     val currentVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -240,7 +153,7 @@ internal fun SettingsScreen(
                     ) { onThemeMode(ThemeMode.Dark) }
                 }
             }
-            ToggleRow(tr("Dynamic colors"), dynamicColors, tr("Match colors to your wallpaper"), R.drawable.ic_tabler_palette) { onDynamicColors(it) }
+            ToggleRow(tr("Calm colors"), dynamicColors, tr("Calm slate tones instead of bright mint"), R.drawable.ic_tabler_palette) { onDynamicColors(it) }
             var languageMenu by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier.fillMaxWidth()
@@ -313,7 +226,10 @@ internal fun SettingsScreen(
             NexField(tr("LOCAL SOCKS PORT"), localPort, { value ->
                 localPort = value.filter(Char::isDigit).take(5)
                 localPort.toIntOrNull()?.let {
-                    if (it in 1024..65535) Settings.putInt(context, "localPort", it)
+                    if (it in 1024..65535) {
+                        Settings.putInt(context, "localPort", it)
+                        savedPort = it
+                    }
                 }
             }, KeyboardType.Number, error = portError)
             ToggleRow(tr("Auto reconnect"), autoReconnect, tr("Reconnect automatically if the tunnel drops"), R.drawable.ic_tabler_refresh) {
@@ -392,20 +308,27 @@ internal fun SettingsScreen(
                     tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp),
                 )
             }
-            var batteryExempt by remember { mutableStateOf(false) }
+            fun isBatteryExempt(): Boolean =
+                context.getSystemService(android.os.PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(context.packageName) == true
+            var batteryExempt by remember { mutableStateOf(isBatteryExempt()) }
             val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                     if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                        val pm = context.getSystemService(android.os.PowerManager::class.java)
-                        batteryExempt =
-                            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                        batteryExempt = isBatteryExempt()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
-            ToggleRow(tr("Ignore battery optimizations"), batteryExempt, tr("Keep the tunnel alive in the background"), R.drawable.ic_tabler_battery_charging) {
+            ToggleRow(
+                tr("Ignore battery optimizations"), batteryExempt,
+                if (batteryExempt) tr("Allowed — tap to open system battery settings")
+                else tr("Keep the tunnel alive in the background"),
+                R.drawable.ic_tabler_battery_charging,
+                asButton = true,
+            ) {
                 if (!batteryExempt) {
                     runCatching {
                         context.startActivity(
@@ -415,6 +338,25 @@ internal fun SettingsScreen(
                             ),
                         )
                     }
+                } else {
+                    // Already granted: the switch cannot revoke it, so
+                    // open the system list where it can be changed.
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                            ),
+                        )
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.parse("package:" + context.packageName),
+                                ),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -422,11 +364,17 @@ internal fun SettingsScreen(
         SectionCard("DNS", entranceIndex = 2) {
             NexField(tr("PRIMARY DNS"), dns1, {
                 dns1 = it
-                if (validDns(it)) Settings.putString(context, "dns1", it.trim())
+                if (validDns(it)) {
+                    Settings.putString(context, "dns1", it.trim())
+                    savedDns1 = it.trim()
+                }
             }, error = dns1Error)
             NexField(tr("SECONDARY DNS"), dns2, {
                 dns2 = it
-                if (validDns(it)) Settings.putString(context, "dns2", it.trim())
+                if (validDns(it)) {
+                    Settings.putString(context, "dns2", it.trim())
+                    savedDns2 = it.trim()
+                }
             }, error = dns2Error)
         }
         Spacer(Modifier.height(14.dp))
@@ -466,7 +414,7 @@ internal fun SettingsScreen(
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(NexColors.Accent),
                         )
-                        Row {
+                        Row(modifier = Modifier.selectableGroup()) {
                             listOf(
                                 Triple("only", R.drawable.ic_tabler_check, tr("Only selected")),
                                 Triple("exclude", R.drawable.ic_tabler_ban, tr("Exclude selected")),
@@ -475,7 +423,7 @@ internal fun SettingsScreen(
                                 Row(
                                     modifier = Modifier.weight(1f).height(42.dp)
                                         .clip(RoundedCornerShape(11.dp))
-                                        .softClickable {
+                                        .selectable(selected = active, role = Role.RadioButton) {
                                             if (!active) {
                                                 perAppMode = mode
                                                 Settings.putString(context, "perAppMode", mode)
@@ -489,14 +437,14 @@ internal fun SettingsScreen(
                                 ) {
                                     Icon(
                                         painterResource(icon), null,
-                                        tint = if (active) Color.White else NexColors.TextSecondary,
+                                        tint = if (active) NexColors.OnAccent else NexColors.TextSecondary,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Spacer(Modifier.size(7.dp))
                                     Text(
                                         label, fontSize = 13.5.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = if (active) Color.White else NexColors.TextSecondary,
+                                        color = if (active) NexColors.OnAccent else NexColors.TextSecondary,
                                     )
                                 }
                             }
@@ -529,7 +477,7 @@ internal fun SettingsScreen(
                             .padding(horizontal = 16.dp, vertical = 15.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SelectedAppIcons(perAppCount)
+                        SelectedAppIcons(perAppPackages)
                         Spacer(Modifier.size(13.dp))
                         Text(tr("Select apps"), fontSize = 15.sp, modifier = Modifier.weight(1f))
                         Text(trf("%s selected", perAppCount), fontSize = 12.5.sp, color = NexColors.TextSecondary)
@@ -545,8 +493,50 @@ internal fun SettingsScreen(
             }
             var updateStatus by remember { mutableStateOf("") }
             var checking by remember { mutableStateOf(false) }
-            var downloadProgress by remember { mutableStateOf(-1) }
-            var downloadId by remember { mutableStateOf(-1L) }
+            var downloadProgress by androidx.compose.runtime.saveable.rememberSaveable {
+                mutableStateOf(-1)
+            }
+            var downloadId by androidx.compose.runtime.saveable.rememberSaveable {
+                mutableStateOf(Settings.getLong(context, "updateDownloadId", -1L))
+            }
+            // Resume tracking a download started before leaving Settings /
+            // rotating, instead of offering a second Download.
+            LaunchedEffect(downloadId) {
+                val id = downloadId
+                if (id < 0) return@LaunchedEffect
+                while (true) {
+                    val pct = withContext(Dispatchers.IO) {
+                        UpdateManager.downloadProgress(context, id)
+                    }
+                    when {
+                        pct == 100 -> {
+                            downloadProgress = -1
+                            val installed = withContext(Dispatchers.IO) {
+                                UpdateManager.installDownloaded(context, id)
+                            }
+                            if (!installed) {
+                                updateStatus = UpdateManager.downloadError(id)
+                                    ?: tr("Install failed — try downloading again")
+                            }
+                            downloadId = -1L
+                            Settings.putLong(context, "updateDownloadId", -1L)
+                            break
+                        }
+                        pct == -1 -> {
+                            if (downloadProgress >= 0) {
+                                updateStatus = UpdateManager.downloadError(id)
+                                    ?: tr("Download failed — check your connection and retry")
+                            }
+                            downloadProgress = -1
+                            downloadId = -1L
+                            Settings.putLong(context, "updateDownloadId", -1L)
+                            break
+                        }
+                        pct >= 0 -> downloadProgress = pct
+                    }
+                    kotlinx.coroutines.delay(600)
+                }
+            }
             ToggleRow(tr("Automatic updates"), autoUpdate, icon = R.drawable.ic_tabler_refresh) {
                 autoUpdate = it; Settings.putBool(context, "autoUpdateCheck", it)
             }
@@ -658,33 +648,9 @@ internal fun SettingsScreen(
                                         if (id == null) {
                                             downloadProgress = -1
                                             updateStatus = tr("Download failed — check your connection and retry")
-                                        } else {
-                                            while (downloadProgress >= 0) {
-                                                val pct = withContext(Dispatchers.IO) {
-                                                    UpdateManager.downloadProgress(context, id)
-                                                }
-                                                when {
-                                                    pct == 100 -> {
-                                                        downloadProgress = -1
-                                                        if (!UpdateManager.installDownloaded(context, id)) {
-                                                            updateStatus =
-                                                                UpdateManager.downloadError(id)
-                                                                    ?: tr("Install failed — try downloading again")
-                                                        }
-                                                        break
-                                                    }
-                                                    pct == -1 -> {
-                                                        downloadProgress = -1
-                                                        updateStatus =
-                                                            UpdateManager.downloadError(id)
-                                                                ?: tr("Download failed — check your connection and retry")
-                                                        break
-                                                    }
-                                                    pct >= 0 -> downloadProgress = pct
-                                                }
-                                                kotlinx.coroutines.delay(600)
-                                            }
                                         }
+                                        // Progress/install handled by the
+                                        // resume effect keyed on downloadId.
                                     }
                                 }
                             }
@@ -771,10 +737,12 @@ internal fun SettingsScreen(
 
 /** Mini icons of the first selected apps, overlapping. */
 @Composable
-private fun SelectedAppIcons(count: Int) {
+private fun SelectedAppIcons(packages: Set<String>) {
     val context = LocalContext.current
-    val icons = remember(count) {
-        Settings.getStringSet(context, "perAppPackages").take(3).mapNotNull { pkg ->
+    // Keyed by the set itself: swapping apps at the same count must
+    // not keep showing the previous selection's icons.
+    val icons = remember(packages) {
+        packages.sorted().take(3).mapNotNull { pkg ->
             runCatching {
                 val d = context.packageManager.getApplicationIcon(pkg)
                 val bmp = Bitmap.createBitmap(72, 72, Bitmap.Config.ARGB_8888)

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,9 +37,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeTint
@@ -123,19 +124,33 @@ internal fun GlassScrollPage(
     val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navClearance = LocalBottomNavClearance.current
     val host = LocalHeaderHost.current
-    val scrollState = rememberScrollState()
+    val scrollState = androidx.compose.runtime.saveable.rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) { androidx.compose.foundation.ScrollState(0) }
     val collapsePx = with(density) { 28.dp.toPx() }
     // Spring-driven: the title morphs at its own pace once scrolling
     // passes the threshold, independent of how fast the finger moves.
+    // derivedStateOf: the page recomposes only when the threshold is
+    // crossed, not on every scrolled pixel. Spring itself unchanged;
+    // reduced-motion snaps it.
+    val pastThreshold by androidx.compose.runtime.remember {
+        androidx.compose.runtime.derivedStateOf { scrollState.value > collapsePx }
+    }
+    val reducedMotion = rememberReducedMotion()
     val collapseFraction by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (scrollState.value > collapsePx) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.spring(
-            dampingRatio = 0.85f,
-            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
-        ),
+        targetValue = if (pastThreshold) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            androidx.compose.animation.core.spring(
+                dampingRatio = 0.85f,
+                stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+            )
+        },
         label = "titleCollapse",
     )
     if (collapsingTitle != null) {
+        // BiasAlignment is physical: the start edge is left in LTR and
+        // right in RTL, so the sign flips with the layout direction.
+        val startBias = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1f else -1f
         RegisterPageHeader {
             // One title morphs: large at the start edge, shrinking and
             // travelling to the centre as the page scrolls.
@@ -143,7 +158,7 @@ internal fun GlassScrollPage(
                 Modifier.fillMaxWidth()
                     .height((72 - 24 * collapseFraction).dp),
                 contentAlignment = androidx.compose.ui.BiasAlignment(
-                    horizontalBias = -1f + collapseFraction,
+                    horizontalBias = startBias * (1f - collapseFraction),
                     verticalBias = 1f - collapseFraction,
                 ),
             ) {

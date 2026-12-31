@@ -1,11 +1,13 @@
 package app.nextunnel.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -13,22 +15,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,18 +43,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nextunnel.R
-import app.nextunnel.data.Settings
-import app.nextunnel.engine.ConfigBuilder
+import app.nextunnel.model.ConfigValidation
 import app.nextunnel.model.Protocol
 import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
 import java.util.UUID
+import kotlinx.coroutines.launch
 
 
 /**
@@ -101,7 +110,7 @@ private fun <T> draftState(ownerId: Long, key: String, initial: T): MutableState
  * legacy core), Reality/TLS run on the modern core, SSH inject + DNSTT
  * fields included, plus .nex export (lock/expiry).
  */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditConfigScreen(
     initial: TunnelConfig?,
@@ -148,6 +157,23 @@ fun EditConfigScreen(
     var headerType by draftState(initial?.id ?: -1L, "headerType", initial?.headerType ?: "none")
     var muxEnabled by draftState(initial?.id ?: -1L, "muxEnabled", initial?.muxEnabled ?: false)
     var error by draftState(initial?.id ?: -1L, "error", "")
+    // Which field [error] belongs to, so it renders under that field
+    // instead of only at the bottom of the page.
+    var errorField by draftState(initial?.id ?: -1L, "errorField", "")
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val errorAnchors = remember {
+        listOf("server", "port", "uuid", "password", "username", "publicKey", "dnsttDomain", "dnsttPubKey")
+            .associateWith { BringIntoViewRequester() }
+    }
+    fun fieldError(field: String): String = if (errorField == field) error else ""
+    fun clearError(field: String) {
+        if (errorField == field) { error = ""; errorField = "" }
+    }
+    fun clearAllErrors() { error = ""; errorField = "" }
 
     val isSsh = protocol == Protocol.SSH || protocol == Protocol.SSH_DNSTT
 
@@ -180,35 +206,67 @@ fun EditConfigScreen(
             proxyHost = proxyHost.trim(), proxyPort = proxyPort.toIntOrNull() ?: 0,
             dnsttDomain = dnsttDomain.trim(), dnsttPubKey = dnsttPubKey.trim(),
             dnsServer = dnsServer.trim().ifBlank { "8.8.8.8:53" },
-            allowInsecure = allowInsecure, alpn = alpn.trim(), headerType = headerType,
+            allowInsecure = allowInsecure && security == Security.TLS && !isSsh,
+            alpn = alpn.trim(), headerType = headerType,
             muxEnabled = muxEnabled, bufferSize = bufferSize.toIntOrNull() ?: 32768,
             injectPort = injectPort.toIntOrNull() ?: 0,
         )
     }
 
-    fun validate(): String {
-        if (server.isBlank()) return tr("Server is required.")
+    /** First validation failure as (field, message), or null when valid. */
+    fun validate(): Pair<String, String>? {
+        if (server.isBlank()) return "server" to tr("Server is required.")
         val p = port.toIntOrNull()
-        if (p == null || p !in 1..65535) return tr("Port must be 1–65535.")
+        if (p == null || p !in 1..65535) return "port" to tr("Port must be 1–65535.")
         when (protocol) {
             Protocol.VLESS, Protocol.VMESS -> {
-                if (uuid.isBlank()) return tr("UUID is required.")
+                if (uuid.isBlank()) return "uuid" to tr("UUID is required.")
                 runCatching { UUID.fromString(uuid.trim()) }
-                    .onFailure { return tr("UUID format is invalid.") }
+                    .onFailure { return "uuid" to tr("UUID format is invalid.") }
             }
             Protocol.TROJAN, Protocol.SHADOWSOCKS ->
-                if (password.isBlank()) return tr("Password is required.")
+                if (password.isBlank()) return "password" to tr("Password is required.")
             Protocol.SSH, Protocol.SSH_DNSTT -> {
-                if (username.isBlank()) return tr("SSH username is required.")
+                if (username.isBlank()) return "username" to tr("SSH username is required.")
                 if (password.isBlank() && privateKey.isBlank())
-                    return tr("SSH password or private key is required.")
+                    return "password" to tr("SSH password or private key is required.")
             }
         }
         if (!isSsh && security == Security.REALITY && publicKey.isBlank())
-            return tr("Reality public key (pbk) is required.")
-        if (protocol == Protocol.SSH_DNSTT && (dnsttDomain.isBlank() || dnsttPubKey.isBlank()))
-            return tr("DNSTT domain and public key are required.")
-        return ""
+            return "publicKey" to tr("Reality public key (pbk) is required.")
+        if (protocol == Protocol.SSH_DNSTT) {
+            if (dnsttDomain.isBlank())
+                return "dnsttDomain" to tr("DNSTT domain and public key are required.")
+            if (dnsttPubKey.isBlank())
+                return "dnsttPubKey" to tr("DNSTT domain and public key are required.")
+        }
+        // Same gate as load/import: never save a config this build would
+        // skip on next load (it would vanish from the list).
+        ConfigValidation.error(build())?.let { msg ->
+            val field = when {
+                msg.contains("port", true) -> "port"
+                msg.contains("public key", true) -> "publicKey"
+                msg.contains("server", true) -> "server"
+                else -> "server"
+            }
+            return field to msg
+        }
+        return null
+    }
+
+    /** Validates, pins the error to its field and scrolls that field into view. */
+    fun runValidation(): Boolean {
+        val failure = validate()
+        if (failure == null) {
+            clearAllErrors()
+            return true
+        }
+        errorField = failure.first
+        error = failure.second
+        errorAnchors[failure.first]?.let { anchor ->
+            scope.launch { runCatching { anchor.bringIntoView() } }
+        }
+        return false
     }
 
     var nexLocked by draftState(initial?.id ?: -1L, "nexLocked", false)
@@ -304,13 +362,87 @@ fun EditConfigScreen(
         )
     }
 
+    // Dirty = any draft value differs from what the editor opened with
+    // (computed from [initial], so edits restored after rotation still
+    // count). Export options are part of the draft too.
+    val pristine = listOf<Any?>(
+        initial?.protocol ?: Protocol.VLESS,
+        initial?.security ?: Security.NONE,
+        initial?.name ?: "", initial?.server ?: "",
+        (initial?.port ?: 443).toString(),
+        initial?.uuid ?: "", initial?.password ?: "", initial?.username ?: "",
+        initial?.privateKey ?: "", initial?.network ?: "tcp",
+        initial?.sni ?: "", initial?.host ?: "", initial?.path ?: "",
+        initial?.serviceName ?: "", initial?.flow ?: "",
+        initial?.fingerprint ?: "chrome",
+        initial?.publicKey ?: "", initial?.shortId ?: "", initial?.spiderX ?: "",
+        (initial?.alterId ?: 0).toString(),
+        initial?.method ?: "aes-256-gcm",
+        initial?.encryption
+            ?: if ((initial?.protocol ?: Protocol.VLESS) == Protocol.VMESS) "auto" else "none",
+        initial?.injectMode ?: "direct", initial?.payload ?: "",
+        initial?.proxyHost ?: "",
+        if ((initial?.proxyPort ?: 0) > 0) initial!!.proxyPort.toString() else "",
+        if ((initial?.injectPort ?: 0) > 0) initial!!.injectPort.toString() else "",
+        (initial?.bufferSize ?: 32768).toString(),
+        initial?.dnsttDomain ?: "", initial?.dnsttPubKey ?: "",
+        initial?.dnsServer ?: "8.8.8.8:53",
+        initial?.allowInsecure ?: false, initial?.alpn ?: "h2,http/1.1",
+        initial?.headerType ?: "none", initial?.muxEnabled ?: false,
+        false, 0L, 0L,
+    )
+    val isDirty = listOf<Any?>(
+        protocol, security, name, server, port, uuid, password, username,
+        privateKey, network, sni, host, path, serviceName, flow, fingerprint,
+        publicKey, shortId, spiderX, alterId, method, encryption, injectMode,
+        payload, proxyHost, proxyPort, injectPort, bufferSize, dnsttDomain,
+        dnsttPubKey, dnsServer, allowInsecure, alpn, headerType, muxEnabled,
+        nexLocked, nexDurationMin, nexExpiryMs,
+    ) != pristine
+
+    fun requestLeave() {
+        if (leaving) return
+        if (isDirty) {
+            // Drop input first so confirming really leaves instead of
+            // only dismissing the keyboard in the parent's onBack.
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+            showDiscardConfirm = true
+        } else {
+            leaving = true
+            onBack()
+        }
+    }
+    // System Back: only intercept when there is something to lose;
+    // otherwise the parent's handler (dismiss input, then leave) runs.
+    BackHandler(enabled = isDirty && !leaving) { requestLeave() }
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text(tr("Discard changes?")) },
+            text = { Text(tr("Your unsaved changes will be lost.")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardConfirm = false
+                    leaving = true
+                    onBack()
+                }) { Text(tr("Discard"), color = NexColors.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) {
+                    Text(tr("Keep editing"), color = NexColors.AccentSoft)
+                }
+            },
+        )
+    }
+
     GlassScrollPage(
         header = {
             CompactScreenTitle(
                 title = if (initial == null) tr("New config") else tr("Edit config"),
                 sideWidth = 48.dp,
                 leading = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = { requestLeave() }) {
                         Icon(painterResource(R.drawable.ic_tabler_x), tr("Back"), tint = NexColors.TextSecondary)
                     }
                 },
@@ -323,6 +455,7 @@ fun EditConfigScreen(
             Protocol.entries.take(3).forEach { item ->
                 Chip(item.label, protocol == item, Modifier.weight(1f)) {
                     protocol = item
+                    clearAllErrors()
                     if (item == Protocol.VMESS && encryption == "none") encryption = "auto"
                     if (item == Protocol.VLESS && encryption == "auto") encryption = "none"
                 }
@@ -331,22 +464,40 @@ fun EditConfigScreen(
         Spacer(Modifier.height(8.dp))
         Row(modifier = Modifier.cardEntrance(1), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Protocol.entries.drop(3).forEach { item ->
-                Chip(item.label, protocol == item, Modifier.weight(1f)) { protocol = item }
+                Chip(item.label, protocol == item, Modifier.weight(1f)) { protocol = item; clearAllErrors() }
             }
         }
         Spacer(Modifier.height(16.dp))
 
         SectionCard(tr("Server"), entranceIndex = 0) {
             NexField(tr("NAME"), name, { name = it })
-            NexField(tr("SERVER / ADDRESS"), server, { server = it })
-            NexField(tr("PORT"), port, { port = it.filter(Char::isDigit) }, KeyboardType.Number)
+            ErrorAnchor(errorAnchors.getValue("server")) {
+                NexField(
+                    tr("SERVER / ADDRESS"), server,
+                    { server = it; clearError("server") },
+                    error = fieldError("server"),
+                )
+            }
+            ErrorAnchor(errorAnchors.getValue("port")) {
+                NexField(
+                    tr("PORT"), port,
+                    { port = it.filter(Char::isDigit); clearError("port") },
+                    KeyboardType.Number, error = fieldError("port"),
+                )
+            }
         }
         Spacer(Modifier.height(14.dp))
 
         SectionCard(tr("Credentials"), entranceIndex = 1) {
             when (protocol) {
                 Protocol.VLESS, Protocol.VMESS -> {
-                    NexField("UUID", uuid, { uuid = it })
+                    ErrorAnchor(errorAnchors.getValue("uuid")) {
+                        NexField(
+                            "UUID", uuid,
+                            { uuid = it; clearError("uuid") },
+                            error = fieldError("uuid"),
+                        )
+                    }
                     if (protocol == Protocol.VMESS) {
                         NexField("ALTER ID", alterId, { alterId = it.filter(Char::isDigit) }, KeyboardType.Number)
                         DropdownRow(
@@ -361,7 +512,13 @@ fun EditConfigScreen(
                         ) { flow = if (it == "(none)") "" else it }
                     }
                 }
-                Protocol.TROJAN -> NexField(tr("PASSWORD"), password, { password = it }, password = true)
+                Protocol.TROJAN -> ErrorAnchor(errorAnchors.getValue("password")) {
+                    NexField(
+                        tr("PASSWORD"), password,
+                        { password = it; clearError("password") },
+                        password = true, error = fieldError("password"),
+                    )
+                }
                 Protocol.SHADOWSOCKS -> {
                     DropdownRow(
                         tr("METHOD"), method,
@@ -371,12 +528,30 @@ fun EditConfigScreen(
                             "2022-blake3-aes-128-gcm", "2022-blake3-chacha20-poly1305", "none",
                         ),
                     ) { method = it }
-                    NexField(tr("PASSWORD"), password, { password = it }, password = true)
+                    ErrorAnchor(errorAnchors.getValue("password")) {
+                        NexField(
+                            tr("PASSWORD"), password,
+                            { password = it; clearError("password") },
+                            password = true, error = fieldError("password"),
+                        )
+                    }
                 }
                 Protocol.SSH, Protocol.SSH_DNSTT -> {
-                    NexField(tr("USERNAME"), username, { username = it })
-                    NexField(tr("PASSWORD"), password, { password = it }, password = true)
-                    NexField(tr("PRIVATE KEY (OPTIONAL, PEM)"), privateKey, { privateKey = it }, singleLine = false)
+                    ErrorAnchor(errorAnchors.getValue("username")) {
+                        NexField(
+                            tr("USERNAME"), username,
+                            { username = it; clearError("username") },
+                            error = fieldError("username"),
+                        )
+                    }
+                    ErrorAnchor(errorAnchors.getValue("password")) {
+                        NexField(
+                            tr("PASSWORD"), password,
+                            { password = it; clearError("password") },
+                            password = true, error = fieldError("password"),
+                        )
+                    }
+                    NexField(tr("PRIVATE KEY (OPTIONAL, PEM)"), privateKey, { privateKey = it; clearError("password") }, singleLine = false)
                 }
             }
         }
@@ -407,23 +582,28 @@ fun EditConfigScreen(
             Spacer(Modifier.height(14.dp))
 
             SectionCard(tr("Security / TLS"), entranceIndex = 3) {
-                // Explicit TLS on/off, as requested: off = security none.
-                ToggleRow(
-                    tr("Enable TLS"),
-                    security != Security.NONE,
-                ) { on -> security = if (on) Security.TLS else Security.NONE }
+                // One control for security: none / tls / reality.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("none", security == Security.NONE, Modifier.weight(1f)) {
+                        security = Security.NONE; clearAllErrors()
+                    }
+                    Chip("tls", security == Security.TLS, Modifier.weight(1f)) {
+                        security = Security.TLS; clearAllErrors()
+                    }
+                    Chip("reality", security == Security.REALITY, Modifier.weight(1f)) {
+                        security = Security.REALITY; clearAllErrors()
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    if (security == Security.NONE)
-                        tr("TLS disabled → security=none, runs on the legacy core (for no-TLS servers).")
-                    else tr("TLS enabled → runs on the modern core."),
+                    when (security) {
+                        Security.NONE ->
+                            tr("TLS disabled → security=none, runs on the legacy core (for no-TLS servers).")
+                        Security.TLS -> tr("TLS enabled → runs on the modern core.")
+                        Security.REALITY -> tr("Reality → runs on the modern core.")
+                    },
                     fontSize = 12.sp, color = NexColors.TextSecondary,
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("none", security == Security.NONE, Modifier.weight(1f)) { security = Security.NONE }
-                    Chip("tls", security == Security.TLS, Modifier.weight(1f)) { security = Security.TLS }
-                    Chip("reality", security == Security.REALITY, Modifier.weight(1f)) { security = Security.REALITY }
-                }
                 if (security != Security.NONE) {
                     NexField(tr("SNI / SERVER NAME"), sni, { sni = it })
                     DropdownRow(
@@ -435,7 +615,13 @@ fun EditConfigScreen(
                         ToggleRow(tr("Allow insecure (skip cert verify)"), allowInsecure) { allowInsecure = it }
                     }
                     if (security == Security.REALITY) {
-                        NexField(tr("REALITY PUBLIC KEY (PBK)"), publicKey, { publicKey = it })
+                        ErrorAnchor(errorAnchors.getValue("publicKey")) {
+                            NexField(
+                                tr("REALITY PUBLIC KEY (PBK)"), publicKey,
+                                { publicKey = it; clearError("publicKey") },
+                                error = fieldError("publicKey"),
+                            )
+                        }
                         NexField(tr("REALITY SHORT ID (SID)"), shortId, { shortId = it })
                         NexField(tr("SPIDER X (SPX, OPTIONAL)"), spiderX, { spiderX = it })
                     }
@@ -472,8 +658,20 @@ fun EditConfigScreen(
             Spacer(Modifier.height(14.dp))
             if (protocol == Protocol.SSH_DNSTT) {
                 SectionCard("DNSTT", entranceIndex = 5) {
-                    NexField(tr("DNSTT DOMAIN"), dnsttDomain, { dnsttDomain = it })
-                    NexField(tr("DNSTT PUBLIC KEY"), dnsttPubKey, { dnsttPubKey = it })
+                    ErrorAnchor(errorAnchors.getValue("dnsttDomain")) {
+                        NexField(
+                            tr("DNSTT DOMAIN"), dnsttDomain,
+                            { dnsttDomain = it; clearError("dnsttDomain") },
+                            error = fieldError("dnsttDomain"),
+                        )
+                    }
+                    ErrorAnchor(errorAnchors.getValue("dnsttPubKey")) {
+                        NexField(
+                            tr("DNSTT PUBLIC KEY"), dnsttPubKey,
+                            { dnsttPubKey = it; clearError("dnsttPubKey") },
+                            error = fieldError("dnsttPubKey"),
+                        )
+                    }
                     NexField(tr("DNS SERVER (HOST:PORT)"), dnsServer, { dnsServer = it })
                 }
                 Spacer(Modifier.height(14.dp))
@@ -580,7 +778,7 @@ fun EditConfigScreen(
                         )
                         if (nexExpiryMs > 0) Text(
                             if (nexExpiryMs > System.currentTimeMillis())
-                                "in " + remainingLabel(nexExpiryMs)
+                                tr("in") + " " + remainingLabel(nexExpiryMs)
                             else tr("already passed"),
                             fontSize = 12.sp, fontWeight = FontWeight.Bold,
                             color = if (nexExpiryMs > System.currentTimeMillis())
@@ -594,15 +792,13 @@ fun EditConfigScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(modifier = Modifier.weight(1f)) {
                     SecondaryButton(R.drawable.ic_tabler_file_export, tr("Export .nex")) {
-                        error = validate()
-                        if (error.isBlank())
+                        if (runValidation())
                             exportNexLauncher.launch("${name.ifBlank { "nextunnel-config" }}.nex")
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
                     SecondaryButton(R.drawable.ic_tabler_link, tr("Copy link")) {
-                        error = validate()
-                        if (error.isBlank()) {
+                        if (runValidation()) {
                             copySensitiveLink(
                                 context,
                                 app.nextunnel.engine.NexFile.toLink(build(), nexLocked, nexExpiresAt()),
@@ -613,14 +809,12 @@ fun EditConfigScreen(
             }
         }
 
-        if (error.isNotBlank()) {
-            Spacer(Modifier.height(14.dp))
-            Text(error, color = NexColors.Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
         Spacer(Modifier.height(16.dp))
         PrimaryButton(R.drawable.ic_tabler_device_floppy, tr("Save config"), Modifier.cardEntrance(4)) {
-            error = validate()
-            if (error.isBlank()) onSave(build())
+            if (runValidation()) {
+                leaving = true
+                onSave(build())
+            }
         }
         Spacer(Modifier.height(22.dp))
     }
@@ -655,7 +849,8 @@ fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClic
                 if (selected) NexColors.Accent else NexColors.SurfaceVariant,
                 tween(180, easing = NexMotionEasing), label = "chip",
             ).value)
-            .motionClickable { onClick() }
+            .softSelectable(selected = selected) { onClick() }
+            .heightIn(min = 48.dp)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -703,4 +898,11 @@ fun DropdownRow(label: String, value: String, options: List<String>, onSelect: (
             }
         }
     }
+}
+
+/** Wraps a validated field so a failed save can scroll it into view. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ErrorAnchor(requester: BringIntoViewRequester, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(requester)) { content() }
 }

@@ -124,13 +124,10 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <!-- Explicit PackageInstaller status intents only; no filter. -->
         <receiver
             android:name=".service.UpdateDownloadReceiver"
             android:enabled="true"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
-            </intent-filter>
-        </receiver>
+            android:exported="false" />
     </application>
 </manifest>

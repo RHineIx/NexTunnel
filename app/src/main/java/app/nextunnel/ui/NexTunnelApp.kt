@@ -2,43 +2,22 @@ package app.nextunnel.ui
 
 import android.Manifest
 import android.app.Activity
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -47,125 +26,54 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import app.nextunnel.R
 import app.nextunnel.data.ConfigStore
 import app.nextunnel.data.SecureTime
 import app.nextunnel.data.Settings
-import app.nextunnel.engine.EngineManager
-import app.nextunnel.engine.LinkParser
-import app.nextunnel.engine.LogLine
 import app.nextunnel.engine.TunnelState
 import app.nextunnel.engine.UpdateInfo
 import app.nextunnel.engine.UpdateManager
-import app.nextunnel.model.Protocol
-import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
 import app.nextunnel.service.NexVpnService
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeWriter
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import java.net.InetSocketAddress
-import java.net.Socket
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 val LocalHazeState = androidx.compose.runtime.compositionLocalOf<HazeState?> { null }
 
@@ -199,11 +107,28 @@ fun NexTunnelApp(
     onImportUriConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var tab by remember { mutableStateOf(Tab.Home) }
-    var editing by remember { mutableStateOf(false) }
-    var perAppPickerOpen by remember { mutableStateOf(false) }
-    var perAppSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
+    fun toast(msg: String, long: Boolean = false) {
+        android.widget.Toast.makeText(context, msg,
+            if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
+    }
+    var tabName by rememberSaveable { mutableStateOf(Tab.Home.name) }
+    val tab = runCatching { Tab.valueOf(tabName) }.getOrDefault(Tab.Home)
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var perAppPickerOpen by rememberSaveable { mutableStateOf(false) }
+    var perAppSnapshotList by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val perAppSnapshot: Set<String> = perAppSnapshotList.toSet()
+    // Only the id survives rotation; the config itself is re-read from the
+    // store list, so a stale copy can never overwrite newer edits.
+    var editingConfigId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editingConfig by remember { mutableStateOf<TunnelConfig?>(null) }
+    var editorExitTab by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingEditorExit = remember { arrayOfNulls<() -> Unit>(1) }
+    fun requestEditorExit(go: () -> Unit) {
+        // Bottom-nav exit goes through the same discard confirmation as
+        // Back/X instead of silently dropping edits.
+        editorExitTab = "__pending__"
+        pendingEditorExit[0] = go
+    }
     val connected by TunnelState.connected.collectAsState()
     val connecting by TunnelState.connecting.collectAsState()
     val blocked by TunnelState.blocked.collectAsState()
@@ -219,8 +144,32 @@ fun NexTunnelApp(
         mutableStateOf(Settings.getLong(context, "selectedId", configs.firstOrNull()?.id ?: 0L))
     }
     val selected = configs.firstOrNull { it.id == selectedId } ?: configs.firstOrNull()
+    // Heal a stale selectedId (deleted config, duplicate-id rewrite) so the
+    // UI and the service agree on what Connect will start.
+    LaunchedEffect(selected?.id) {
+        val id = selected?.id ?: 0L
+        if (selectedId != id) {
+            selectedId = id
+            Settings.putLong(context, "selectedId", id)
+        }
+    }
+    LaunchedEffect(editing, editingConfigId) {
+        if (editing && editingConfig == null && editingConfigId != null) {
+            editingConfig = configs.firstOrNull { it.id == editingConfigId }
+        }
+    }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
-    var pendingImport by remember { mutableStateOf<List<TunnelConfig>?>(null) }
+    // Pending import survives rotation as JSON strings (same store format,
+    // no new file format); parsed back only for the confirmation dialog.
+    var pendingImportJson by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val pendingImport: List<TunnelConfig>? = remember(pendingImportJson) {
+        pendingImportJson.takeIf { it.isNotEmpty() }?.mapNotNull {
+            runCatching { ConfigStore.fromJson(org.json.JSONObject(it)) }.getOrNull()
+        }?.takeIf { it.isNotEmpty() }
+    }
+    fun setPendingImport(list: List<TunnelConfig>?) {
+        pendingImportJson = list?.map { ConfigStore.toJson(it).toString() } ?: emptyList()
+    }
     val currentVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -247,9 +196,13 @@ fun NexTunnelApp(
             if (it != null) updateInfo = it
         }
     }
-    val persistScope = rememberCoroutineScope()
+    // Application scope: a rotation must not cancel a config save.
+    val persistScope = remember {
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + Dispatchers.Main,
+        )
+    }
     var persistJob by remember { mutableStateOf<Job?>(null) }
-    // Encrypted save off the main thread, debounced, latest snapshot wins.
     // pingMs is transient and never persisted.
     fun persist() {
         val snapshot = configs.map { it.copy(pingMs = 0) }
@@ -257,7 +210,12 @@ fun NexTunnelApp(
         persistJob = persistScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching { ConfigStore.save(context, snapshot) }
-                    .onFailure { TunnelState.log("ERROR", "Config save failed: ${it.message}") }
+                    .onFailure {
+                        TunnelState.log("ERROR", "Config save failed: ${it.message}")
+                        withContext(Dispatchers.Main) {
+                            toast(tr("Could not save configs"), true)
+                        }
+                    }
             }
         }
     }
@@ -341,17 +299,34 @@ fun NexTunnelApp(
         // Consume only after the read finishes: clearing the keys above
         // first would cancel this effect mid-read and drop the import.
         onImportUriConsumed()
-        // External links/files require explicit confirmation and are
-        // never auto-selected.
-        if (imported.isNotEmpty()) pendingImport = imported
+        if (imported.isNotEmpty()) setPendingImport(imported)
         else android.widget.Toast.makeText(
             context, tr("No valid config found"), android.widget.Toast.LENGTH_LONG,
         ).show()
     }
+    if (editorExitTab != null) {
+        AlertDialog(
+            onDismissRequest = { editorExitTab = null; pendingEditorExit[0] = null },
+            containerColor = NexColors.Surface,
+            title = { Text(tr("Discard changes?"), color = NexColors.TextPrimary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    editorExitTab = null
+                    clearEditorDraft(); editing = false; editingConfigId = null
+                    pendingEditorExit[0]?.invoke(); pendingEditorExit[0] = null
+                }) { Text(tr("Discard"), color = NexColors.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editorExitTab = null; pendingEditorExit[0] = null }) {
+                    Text(tr("Cancel"), color = NexColors.TextSecondary)
+                }
+            },
+        )
+    }
     NexAnimatedDialog(pendingImport) { imported, motion ->
         AlertDialog(
             modifier = motion,
-            onDismissRequest = { pendingImport = null },
+            onDismissRequest = { setPendingImport(null) },
             containerColor = NexColors.Surface,
             title = { Text(tr("Import config?"), color = NexColors.TextPrimary) },
             text = {
@@ -365,12 +340,12 @@ fun NexTunnelApp(
             confirmButton = {
                 TextButton(onClick = {
                     importConfigs(imported)
-                    pendingImport = null
-                    tab = Tab.Configs
+                    setPendingImport(null)
+                    tabName = Tab.Configs.name
                 }) { Text(tr("Import"), color = NexColors.AccentSoft) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingImport = null }) {
+                TextButton(onClick = { setPendingImport(null) }) {
                     Text(tr("Cancel"), color = NexColors.TextSecondary)
                 }
             },
@@ -385,12 +360,21 @@ fun NexTunnelApp(
         NexVpnService.stop(context)
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
             // Only the latest restart, still on the same config, and only
-            // if the user has not disconnected in the meantime.
-            if (generation == restartGeneration && selectedId == targetId &&
-                configs.firstOrNull { it.id == targetId }?.expired != true
-            ) {
-                NexVpnService.start(context)
+            // if the user has not disconnected in the meantime. If the old
+            // tunnel is still stopping, wait instead of firing a start the
+            // service would refuse and silently ending disconnected.
+            fun tryStart(attempt: Int) {
+                if (generation != restartGeneration || selectedId != targetId) return
+                val target = configs.firstOrNull { it.id == targetId } ?: return
+                if (SecureTime.isExpired(context, target.expiresAt)) return
+                if ((connected || connecting || blocked) && attempt < 20) {
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed({ tryStart(attempt + 1) }, 250)
+                } else if (!connected && !connecting) {
+                    NexVpnService.start(context)
+                }
             }
+            tryStart(0)
         }, 700)
     }
 
@@ -400,10 +384,10 @@ fun NexTunnelApp(
         Settings.putLong(context, "selectedId", config.id)
         // Switching config while connected restarts the tunnel on the new
         // config automatically, no manual reconnect needed.
-        if (changed && (connected || connecting) && SecureTime.isExpired(context, config.expiresAt)) {
+        if (changed && (connected || connecting || blocked) && SecureTime.isExpired(context, config.expiresAt)) {
             NexVpnService.stop(context)
         }
-        if (changed && (connected || connecting) && !SecureTime.isExpired(context, config.expiresAt)) {
+        if (changed && (connected || connecting || blocked) && !SecureTime.isExpired(context, config.expiresAt)) {
             TunnelState.log("INFO", "Switching to ${config.name}, reconnecting…")
             restartTunnel()
         }
@@ -413,22 +397,24 @@ fun NexTunnelApp(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) NexVpnService.start(context)
-        else TunnelState.log("WARN", tr("VPN permission denied"))
+        else { TunnelState.log("WARN", tr("VPN permission denied")); toast(tr("VPN permission denied"), true) }
     }
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { /* connect proceeds regardless */ }
     fun toggleConnection() {
         if (connected || connecting || blocked) {
+            restartGeneration++ // cancel any pending 700ms restart
             NexVpnService.stop(context)
             return
         }
         if (selected == null) {
-            tab = Tab.Configs
+            tabName = Tab.Configs.name
             return
         }
         if (SecureTime.isExpired(context, selected.expiresAt)) {
             TunnelState.log("ERROR", "Config expired: ${selected.name}")
+            toast(tr("This config has expired"), true)
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -480,6 +466,7 @@ fun NexTunnelApp(
     // AnimatedContent) mid-transition resets the transition and the page
     // never changes. Outgoing headers are hidden via LocalPageActive.
     val hazeState = rememberHazeState()
+    val saveableHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val activeScreen = screen
     val headerHost = remember { HeaderHostState() }
     // Hierarchical back: dismiss input first, then leave the topmost
@@ -488,9 +475,9 @@ fun NexTunnelApp(
     BackHandler(enabled = inputFocus.hasFocus || imeVisible || screen != Tab.Home.name) {
         if (!dismissInput()) {
             when {
-                editing -> { clearEditorDraft(); editing = false }
+                editing -> { clearEditorDraft(); editing = false; editingConfigId = null }
                 perAppPickerOpen -> perAppPickerOpen = false
-                tab != Tab.Home -> tab = Tab.Home
+                tab != Tab.Home -> tabName = Tab.Home.name
             }
         }
     }
@@ -528,11 +515,12 @@ fun NexTunnelApp(
                     androidx.compose.runtime.CompositionLocalProvider(
                         LocalPageActive provides active,
                     ) {
-                    EntranceScope {
+                    saveableHolder.SaveableStateProvider(screen) {
+                    EntranceScope(key = screen) {
                     when {
                         screen == "edit" -> EditConfigScreen(
-                            initial = editingConfig,
-                            onBack = { if (!dismissInput()) { clearEditorDraft(); editing = false } },
+                            initial = editingConfig ?: configs.firstOrNull { it.id == editingConfigId },
+                            onBack = { if (!dismissInput()) { clearEditorDraft(); editing = false; editingConfigId = null } },
                             onSave = { config ->
                                 val idx = configs.indexOfFirst { it.id == config.id }
                                 val wasEmpty = configs.isEmpty()
@@ -541,7 +529,7 @@ fun NexTunnelApp(
                                 if (wasEmpty) select(config)
                                 // Editing the live config: apply the new
                                 // values now instead of running stale ones.
-                                if (idx >= 0 && config.id == selectedId && (connected || connecting)) {
+                                if (idx >= 0 && config.id == selectedId && (connected || connecting || blocked)) {
                                     if (SecureTime.isExpired(context, config.expiresAt)) {
                                         TunnelState.log("ERROR", "Config expired: ${config.name}")
                                         NexVpnService.stop(context)
@@ -552,7 +540,7 @@ fun NexTunnelApp(
                                 }
                                 clearEditorDraft()
                                 editing = false
-                                tab = Tab.Configs
+                                tabName = Tab.Configs.name
                             },
                         )
                         screen == Tab.Home.name -> HomeScreen(
@@ -561,19 +549,19 @@ fun NexTunnelApp(
                             blocked = blocked,
                             selected = selected,
                             onToggleConnection = { toggleConnection() },
-                            onOpenConfigs = { tab = Tab.Configs },
-                            onAddConfig = { editingConfig = null; editing = true },
+                            onOpenConfigs = { tabName = Tab.Configs.name },
+                            onAddConfig = { editingConfig = null; editingConfigId = null; editing = true },
                         )
                         screen == Tab.Configs.name -> ConfigsScreen(
                             configs = configs,
                             connected = connected,
                             selectedId = selected?.id ?: 0L,
-                            onSelect = { select(it); tab = Tab.Home },
-                            onAdd = { editingConfig = null; editing = true },
-                            onEdit = { editingConfig = it; editing = true },
+                            onSelect = { select(it); tabName = Tab.Home.name },
+                            onAdd = { editingConfig = null; editingConfigId = null; editing = true },
+                            onEdit = { editingConfig = it; editingConfigId = it.id; editing = true },
                             onImport = { imported -> importConfigs(imported, selectIfEmpty = true) },
                             onDuplicate = { config ->
-                                configs.add(config); persist()
+                                configs.add(config); persist(); toast(tr("Config duplicated"))
                             },
                             onDelete = { config ->
                                 configs.removeAll { it.id == config.id }
@@ -585,7 +573,7 @@ fun NexTunnelApp(
                                         Settings.putLong(context, "selectedId", 0L)
                                         // Never leave the tunnel running on
                                         // a deleted config.
-                                        if (connected || connecting) NexVpnService.stop(context)
+                                        if (connected || connecting || blocked) NexVpnService.stop(context)
                                     }
                                 }
                             },
@@ -604,7 +592,7 @@ fun NexTunnelApp(
                             onBack = {
                                 if (!dismissInput()) {
                                     perAppPickerOpen = false
-                                    if ((connected || connecting) &&
+                                    if ((connected || connecting || blocked) &&
                                         Settings.getStringSet(context, "perAppPackages") != perAppSnapshot
                                     ) {
                                         TunnelState.log("INFO", "Per-app selection changed, reconnecting…")
@@ -616,11 +604,11 @@ fun NexTunnelApp(
                         screen == Tab.Settings.name -> SettingsScreen(
                             onOpenApps = {
                                 dismissInput()
-                                perAppSnapshot = Settings.getStringSet(context, "perAppPackages")
+                                perAppSnapshotList = Settings.getStringSet(context, "perAppPackages").toList()
                                 perAppPickerOpen = true
                             },
                             onPerAppChanged = {
-                                if (connected || connecting) {
+                                if (connected || connecting || blocked) {
                                     TunnelState.log("INFO", "Per-app settings changed, reconnecting…")
                                     restartTunnel()
                                 }
@@ -644,12 +632,13 @@ fun NexTunnelApp(
                                 TunnelState.logsEnabled = it
                                 if (!it) {
                                     TunnelState.clearLogs()
-                                    if (tab == Tab.Logs) tab = Tab.Home
+                                    if (tab == Tab.Logs) tabName = Tab.Home.name
                                 }
                             },
                             configs = configs,
                             onImport = { imported -> importConfigs(imported) },
                         )
+                    }
                     }
                     }
                     }
@@ -666,7 +655,7 @@ fun NexTunnelApp(
             ) {
                 BottomNavFade(modifier = Modifier, height = navHeight)
             }
-            EntranceScope {
+            EntranceScope(key = "bottomnav") {
             AnimatedVisibility(
                 visible = !imeVisible,
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -680,11 +669,22 @@ fun NexTunnelApp(
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    BottomNav(current = tab, editing = editing, logsEnabled = logsEnabled, updateBadge = updateInfo != null) {
+                    BottomNav(current = tab, editing = editing, logsEnabled = logsEnabled, updateBadge = updateInfo != null) { target ->
                         dismissInput()
-                        tab = it
-                        editing = false
-                        perAppPickerOpen = false
+                        if (editing && target.name != tabName) {
+                            // Same gate as Back/X: never drop edits silently.
+                            requestEditorExit { tabName = target.name }
+                        } else {
+                            if (perAppPickerOpen &&
+                                (connected || connecting || blocked) &&
+                                Settings.getStringSet(context, "perAppPackages") != perAppSnapshot
+                            ) {
+                                TunnelState.log("INFO", "Per-app selection changed, reconnecting…")
+                                restartTunnel()
+                            }
+                            perAppPickerOpen = false
+                            tabName = target.name
+                        }
                     }
                 }
                 }

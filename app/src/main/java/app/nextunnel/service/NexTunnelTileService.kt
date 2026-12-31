@@ -72,20 +72,24 @@ class NexTunnelTileService : TileService() {
         // stopping, it must not start a fresh tunnel over the held one.
         // Checked before connecting: during kill-switch reconnect both
         // are true, and the tap must still be able to unblock.
-        if (TunnelState.connected.value || TunnelState.blocked.value) {
+        if (TunnelState.connected.value || TunnelState.blocked.value || TunnelState.connecting.value) {
             runCatching { NexVpnService.stop(this) }
                 .onFailure { openConnectActivity(stop = true) }
             return
         }
-        if (TunnelState.connecting.value) return
-        // Consent cannot be granted by a background service. Only launch the
-        // permission activity if consent/config is missing or direct start fails.
-        if (ConfigStore.load(this).isEmpty() || VpnService.prepare(this) != null) {
-            openConnectActivity()
-            return
+        // ConfigStore.load decrypts on disk: keep it off the main
+        // thread so a tile tap never janks the shade.
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val empty = ConfigStore.load(this@NexTunnelTileService).isEmpty()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (empty || VpnService.prepare(this@NexTunnelTileService) != null) {
+                    openConnectActivity()
+                } else {
+                    runCatching { NexVpnService.start(this@NexTunnelTileService) }
+                        .onFailure { openConnectActivity() }
+                }
+            }
         }
-        runCatching { NexVpnService.start(this) }
-            .onFailure { openConnectActivity() }
     }
 
     private fun renderTile(connected: Boolean, connecting: Boolean, blocked: Boolean) {
@@ -98,15 +102,19 @@ class NexTunnelTileService : TileService() {
         tile.label = getString(R.string.app_name)
         tile.state = when {
             connected || blocked -> Tile.STATE_ACTIVE
-            connecting -> Tile.STATE_UNAVAILABLE
+            // ACTIVE while connecting so a tap can cancel the attempt.
+            connecting -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val ar = app.nextunnel.data.Settings.getString(this, "language", "system") == "ar" ||
+                (app.nextunnel.data.Settings.getString(this, "language", "system") == "system" &&
+                    java.util.Locale.getDefault().language == "ar")
             tile.subtitle = when {
-                blocked -> "Blocked — kill switch"
-                connecting -> "Connecting…"
-                connected -> "Connected"
-                else -> "Disconnected"
+                blocked -> if (ar) "محظور — الحظر عند انقطاع النفق" else "Blocked — kill switch"
+                connecting -> if (ar) "جارٍ الاتصال…" else "Connecting…"
+                connected -> if (ar) "متصل" else "Connected"
+                else -> if (ar) "غير متصل" else "Disconnected"
             }
         }
         tile.updateTile()
@@ -153,7 +161,7 @@ class TileConnectActivity : ComponentActivity() {
         if (requested) return
         requested = true
         if (intent.getBooleanExtra("stop", false)) {
-            if (TunnelState.connected.value || TunnelState.blocked.value) {
+            if (TunnelState.connected.value || TunnelState.blocked.value || TunnelState.connecting.value) {
                 runCatching { NexVpnService.stop(this) }.onFailure {
                     Toast.makeText(this, "Unable to stop NexTunnel", Toast.LENGTH_SHORT).show()
                 }
@@ -161,19 +169,23 @@ class TileConnectActivity : ComponentActivity() {
             finish()
             return
         }
-        if (ConfigStore.load(this).isEmpty()) {
-            startActivity(Intent(this, MainActivity::class.java))
-            finish()
-            return
-        }
-        if (TunnelState.connected.value || TunnelState.connecting.value ||
-            TunnelState.blocked.value
-        ) {
-            finish()
-            return
-        }
-        val consent = VpnService.prepare(this)
-        if (consent != null) permission.launch(consent) else connect()
+        Thread {
+            val empty = ConfigStore.load(this).isEmpty()
+            runOnUiThread {
+                if (empty) {
+                    startActivity(Intent(this, MainActivity::class.java))
+                    finish()
+                } else if (TunnelState.connected.value || TunnelState.connecting.value ||
+                    TunnelState.blocked.value
+                ) {
+                    finish()
+                } else {
+                    val consent = VpnService.prepare(this)
+                    if (consent != null) permission.launch(consent) else connect()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        return
     }
 
     private fun connect() {

@@ -1,170 +1,71 @@
 package app.nextunnel.ui
 
-import android.Manifest
 import android.app.Activity
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.VpnService
 import android.os.Build
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.Layout
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.key
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
 import app.nextunnel.R
-import app.nextunnel.data.ConfigStore
 import app.nextunnel.data.Settings
-import app.nextunnel.engine.EngineManager
-import app.nextunnel.engine.LinkParser
-import app.nextunnel.engine.LogLine
 import app.nextunnel.engine.TunnelState
-import app.nextunnel.engine.UpdateInfo
-import app.nextunnel.engine.UpdateManager
-import app.nextunnel.model.Protocol
-import app.nextunnel.model.Security
 import app.nextunnel.model.TunnelConfig
-import app.nextunnel.service.NexVpnService
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
-import com.google.zxing.qrcode.QRCodeWriter
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.net.InetSocketAddress
 import java.net.Socket
-import kotlin.math.abs
-import kotlin.math.roundToInt
 @Composable
 internal fun ConfigsScreen(
     configs: List<TunnelConfig>,
@@ -227,9 +128,11 @@ internal fun ConfigsScreen(
                             context.contentResolver.openInputStream(uri)?.use { readBounded(it) } ?: ByteArray(0)
                         }.getOrDefault(ByteArray(0))
                     }
-                    val parsed = if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
-                        app.nextunnel.engine.NexFile.importAll(bytes)
-                    } else parseImportText(String(bytes, Charsets.UTF_8))
+                    val parsed = withContext(Dispatchers.IO) {
+                        if (app.nextunnel.engine.NexFile.isNexFile(bytes)) {
+                            app.nextunnel.engine.NexFile.importAll(bytes)
+                        } else parseImportText(String(bytes, Charsets.UTF_8))
+                    }
                     if (parsed.isNotEmpty()) {
                         val added = onImport(parsed)
                         totalAdded += added
@@ -249,7 +152,10 @@ internal fun ConfigsScreen(
                     totalAdded > 0 && failed + oldV1 == 0 ->
                         trf("Imported %s config(s)", totalAdded)
                     totalAdded > 0 ->
-                        "Imported $totalAdded config(s), ${failed + oldV1} file(s) failed"
+                        trf(
+                            "Imported %s config(s), %s file(s) failed",
+                            totalAdded, failed + oldV1,
+                        )
                     duplicates > 0 && failed + oldV1 == 0 ->
                         tr("All selected configs already exist")
                     oldV1 > 0 && failed == 0 ->
@@ -284,7 +190,7 @@ internal fun ConfigsScreen(
                         decodeQr(bmp)
                     }.getOrNull()
                 }
-                val parsed = text?.let { parseImportText(it) } ?: emptyList()
+                val parsed = withContext(Dispatchers.IO) { text?.let { parseImportText(it) } ?: emptyList() }
                 if (parsed.isNotEmpty()) {
                     val added = onImport(parsed)
                     if (added > 0) android.widget.Toast.makeText(
@@ -337,12 +243,15 @@ internal fun ConfigsScreen(
             confirmButton = {
                 TextButton(enabled = importOpen, onClick = {
                     if (importOpen) {
-                        val parsed = parseImportText(importText)
-                        if (parsed.isNotEmpty()) {
-                            importOpen = false
-                            onImport(parsed)
-                            importText = ""
-                        } else importError = tr("Could not parse any link.")
+                        val text = importText
+                        scope.launch {
+                            val parsed = withContext(Dispatchers.IO) { parseImportText(text) }
+                            if (parsed.isNotEmpty()) {
+                                importOpen = false
+                                onImport(parsed)
+                                importText = ""
+                            } else importError = tr("Could not parse any link.")
+                        }
                     }
                 }) { Text(tr("Import"), color = NexColors.AccentSoft) }
             },
@@ -387,7 +296,8 @@ internal fun ConfigsScreen(
         QrScanScreen(
             onResult = { text ->
                 scanOpen = false
-                val parsed = parseImportText(text)
+                scope.launch {
+                val parsed = withContext(Dispatchers.IO) { parseImportText(text) }
                 if (parsed.isNotEmpty()) {
                     val added = onImport(parsed)
                     if (added > 0) android.widget.Toast.makeText(
@@ -401,6 +311,7 @@ internal fun ConfigsScreen(
                         android.widget.Toast.LENGTH_LONG,
                     ).show()
                 }
+                }
             },
             onClose = { scanOpen = false },
         )
@@ -409,7 +320,10 @@ internal fun ConfigsScreen(
 
     NexAnimatedDialog(qrTarget) { target, motion ->
         val link = remember(target) { app.nextunnel.engine.NexFile.toLink(target, target.locked, target.expiresAt) }
-        val qrBitmap = remember(link) { encodeQr(link) }
+        var qrBitmap by remember(link) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(link) {
+            qrBitmap = withContext(Dispatchers.IO) { encodeQr(link) }
+        }
         AlertDialog(
             modifier = motion,
             onDismissRequest = { qrTarget = null },
@@ -419,7 +333,7 @@ internal fun ConfigsScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (qrBitmap != null) {
                         Image(
-                            bitmap = qrBitmap.asImageBitmap(),
+                            bitmap = qrBitmap!!.asImageBitmap(),
                             contentDescription = tr("Config QR code"),
                             modifier = Modifier.size(240.dp)
                                 .clip(RoundedCornerShape(16.dp))
@@ -431,10 +345,18 @@ internal fun ConfigsScreen(
                     Text(link.take(64) + "…", fontSize = 11.sp, color = NexColors.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 2)
                     Spacer(Modifier.height(14.dp))
                     SecondaryButton(R.drawable.ic_tabler_download, tr("Save image")) {
-                        if (qrBitmap != null && saveQrImage(context, target.name, qrBitmap)) {
+                        if (qrBitmap != null && saveQrImage(context, target.name, qrBitmap!!)) {
                             TunnelState.log("INFO", tr("QR image saved to Pictures/NexTunnel"))
+                            android.widget.Toast.makeText(
+                                context, tr("QR image saved to Pictures/NexTunnel"),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         } else {
                             TunnelState.log("ERROR", tr("QR image save failed"))
+                            android.widget.Toast.makeText(
+                                context, tr("QR image save failed"),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         }
                         qrTarget = null
                     }
@@ -445,6 +367,10 @@ internal fun ConfigsScreen(
                     if (qrTarget != null) {
                         qrTarget = null
                         copySensitiveLink(context, link)
+                        android.widget.Toast.makeText(
+                            context, trf("Link copied: %s", target.name),
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
                     }
                 }) { Text(tr("Copy link"), color = NexColors.AccentSoft) }
             },
@@ -493,30 +419,50 @@ internal fun ConfigsScreen(
 
         configs.forEachIndexed { index, config ->
             val isSelected = config.id == selectedId
+            val cardBorder by animateColorAsState(
+                if (isSelected) NexColors.AccentSoft else Color.Transparent,
+                tween(220, easing = NexMotionEasing), label = "configBorder",
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .cardEntrance(index + 1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
-                    .border(
-                        if (isSelected) 1.5.dp else 0.dp,
-                        if (isSelected) NexColors.AccentSoft else Color.Transparent,
-                        RoundedCornerShape(24.dp),
-                    )
-                    .motionClickable(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)) { onSelect(config) }
+                    .border(1.5.dp, cardBorder, RoundedCornerShape(24.dp))
                     .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // Selectable header only: selectable merges descendant
+                // semantics, so the action row below must stay outside it
+                // for its buttons to remain individually reachable.
+                val cardPress = remember(config.id) { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .pressFeedback(cardPress)
+                        .selectable(
+                            selected = isSelected,
+                            interactionSource = cardPress,
+                            indication = androidx.compose.material3.ripple(
+                                color = NexColors.AccentSoft.copy(alpha = 0.35f),
+                            ),
+                            role = Role.RadioButton,
+                        ) { onSelect(config) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     val (icon, color) = protocolIcon(config.protocol)
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(NexColors.SurfaceVariant),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(painterResource(icon), null, tint = color, modifier = Modifier.size(23.dp))
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(NexColors.SurfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(painterResource(icon), null, tint = color, modifier = Modifier.size(23.dp))
+                        }
                     }
                     Spacer(Modifier.size(13.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -569,14 +515,22 @@ internal fun ConfigsScreen(
                         ActionIcon(R.drawable.ic_tabler_copy, tr("Duplicate")) {
                             onDuplicate(config.copy(
                                 id = System.currentTimeMillis(),
-                                name = config.name + " copy",
+                                name = trf("%s copy", config.name),
                             ))
+                            android.widget.Toast.makeText(
+                                context, tr("Config duplicated"),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         }
                         ActionIcon(R.drawable.ic_tabler_share_2, tr("Copy link")) {
                             copySensitiveLink(context, app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt))
                             TunnelState.log("INFO", "Link copied: ${config.name}")
+                            android.widget.Toast.makeText(
+                                context, trf("Link copied: %s", config.name),
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
                         }
-                        ActionIcon(R.drawable.ic_tabler_qrcode, "QR") { qrTarget = config }
+                        ActionIcon(R.drawable.ic_tabler_qrcode, tr("Show QR code")) { qrTarget = config }
                     }
                     Spacer(Modifier.weight(1f))
                     ActionIcon(R.drawable.ic_tabler_trash, tr("Delete")) { deleteTarget = config }
@@ -607,14 +561,26 @@ internal fun copySensitiveLink(context: android.content.Context, link: String) {
 
 @Composable
 internal fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Unit) {
+    // 48dp touch target; the visible chip stays compact inside it.
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(NexColors.SurfaceVariant)
-            .motionClickable(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)) { onClick() }
-            .padding(9.dp),
+            .size(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.Button
+            }
+            .motionClickable(RoundedCornerShape(12.dp)) { onClick() },
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), label, tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(NexColors.SurfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(icon), null, tint = NexColors.TextSecondary, modifier = Modifier.size(18.dp))
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package app.nextunnel.engine
 
 import app.nextunnel.data.ConfigStore
+import app.nextunnel.data.SecureTime
 import app.nextunnel.model.TunnelConfig
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -16,9 +17,18 @@ object NexFile {
     @Volatile
     private var certHash: ByteArray = ByteArray(32)
 
+    @Volatile
+    private var appContext: android.content.Context? = null
+
+    /** Why the last import failed, for UI to show instead of silence. */
+    @Volatile
+    var lastImportError: String? = null
+        private set
+
     /** Call once from MainActivity so release builds can unmask the
      *  certificate-bound key share. */
     fun init(context: android.content.Context) {
+        appContext = context.applicationContext
         certHash = runCatching {
             val pm = context.packageManager
             val certs = if (android.os.Build.VERSION.SDK_INT >= 28) {
@@ -102,8 +112,17 @@ object NexFile {
         return bos.toByteArray()
     }
 
-    private fun gunzip(data: ByteArray): ByteArray = runCatching {
-        java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(data)).use { input ->
+    /** Gzip payloads must decompress cleanly within the cap; a corrupt
+     *  or oversized gzip is an error, never silently treated as plain.
+     *  Non-gzip data is the legacy uncompressed payload. */
+    private fun gunzip(data: ByteArray): ByteArray {
+        val isGzip = data.size > 2 &&
+            data[0] == 0x1f.toByte() && data[1] == 0x8b.toByte()
+        if (!isGzip) {
+            require(data.size <= 2_000_000) { "payload too large" }
+            return data
+        }
+        return java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(data)).use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(8192)
             while (true) {
@@ -114,7 +133,7 @@ object NexFile {
             }
             out.toByteArray()
         }
-    }.getOrDefault(data)
+    }
 
     fun isNexFile(bytes: ByteArray): Boolean =
         bytes.size > 6 && MAGIC.indices.all { bytes[it] == MAGIC[it] }
@@ -131,18 +150,18 @@ object NexFile {
         // Never weaken existing protection through re-export.
         val locked = lockedIn || config.locked
         val expiresAt = listOf(expiresAtIn, config.expiresAt).filter { it > 0 }.minOrNull() ?: 0L
+        // Minimal plaintext metadata: name/locked/expiry live only in
+        // the encrypted payload (older builds read them from there too).
+        val issuedAt = System.currentTimeMillis()
         val header = JSONObject()
             .put("v", 2)
             .put("keyId", "k2")
-            .put("name", config.name)
-            .put("locked", locked)
-            .put("expiresAt", expiresAt)
-            .put("issuedAt", System.currentTimeMillis())
+            .put("issuedAt", issuedAt)
             .toString().toByteArray(Charsets.UTF_8)
-        val payload = gzip(
-            compact(ConfigStore.toJson(config.copy(locked = locked, expiresAt = expiresAt)))
-                .toString().toByteArray(Charsets.UTF_8),
-        )
+        val payloadJson = compact(
+            ConfigStore.toJson(config.copy(locked = locked, expiresAt = expiresAt)),
+        ).put("_issuedAt", issuedAt)
+        val payload = gzip(payloadJson.toString().toByteArray(Charsets.UTF_8))
         val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val ct = cipher(Cipher.ENCRYPT_MODE, nonce, header).doFinal(payload)
         return MAGIC +
@@ -161,36 +180,69 @@ object NexFile {
         val issuedAt = h.optLong("issuedAt", 0L)
         if (issuedAt < 0) return false
         if (expiresAt > 0 && issuedAt > 0 && issuedAt > expiresAt) return false
+        val wall = System.currentTimeMillis()
+        // Reject absurd futures instead of letting them poison SecureTime.
+        if (issuedAt > wall + 2L * 365 * 24 * 3600_000L) return false
+        if (expiresAt > wall + 10L * 365 * 24 * 3600_000L) return false
+        if (issuedAt > 0 && expiresAt > issuedAt + 10L * 365 * 24 * 3600_000L) return false
         return true
     }
 
-    fun importAll(bytes: ByteArray): List<TunnelConfig> {
-        val single = import(bytes)
-        if (single != null) return listOf(single)
-        return runCatching {
-            val headerLen = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
-            require(headerLen in 2..4096 && bytes.size > 6 + headerLen + 12 + 16) { "bad .nex layout" }
-            val header = bytes.copyOfRange(6, 6 + headerLen)
-            val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
-            val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
-            val arr = org.json.JSONArray(
-                String(gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct)), Charsets.UTF_8),
-            )
-            val h = JSONObject(String(header, Charsets.UTF_8))
-            if (!validHeader(h)) return emptyList()
+    private class Decrypted(val header: JSONObject, val payload: ByteArray)
+
+    private fun decryptPayload(bytes: ByteArray): Decrypted {
+        require(bytes.size <= 4_000_000) { ".nex file too large" }
+        require(isNexFile(bytes)) { "not a .nex file" }
+        val headerLen = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+        require(headerLen in 2..4096 && bytes.size > 6 + headerLen + 12 + 16) {
+            "bad .nex layout"
+        }
+        val header = bytes.copyOfRange(6, 6 + headerLen)
+        val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
+        val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
+        val h = JSONObject(String(header, Charsets.UTF_8))
+        require(validHeader(h)) { "bad .nex header" }
+        val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
+        return Decrypted(h, payload)
+    }
+
+    private fun applyHeader(
+        cfg: TunnelConfig,
+        h: JSONObject,
+        payloadIssuedAt: Long,
+        context: android.content.Context?,
+    ): TunnelConfig {
+        val issuedAt = maxOf(h.optLong("issuedAt", 0L), payloadIssuedAt)
+        val ctx = context ?: appContext
+        if (ctx != null && issuedAt > 0) SecureTime.observeIssuedAt(ctx, issuedAt)
+        return cfg.copy(
+            id = ConfigStore.newId(),
+            locked = cfg.locked || h.optBoolean("locked", false),
+            expiresAt = listOf(cfg.expiresAt, h.optLong("expiresAt", 0L))
+                .filter { it > 0 }.minOrNull() ?: 0L,
+        )
+    }
+
+    fun importAll(bytes: ByteArray): List<TunnelConfig> = runCatching {
+        lastImportError = null
+        val decrypted = decryptPayload(bytes)
+        val text = String(decrypted.payload, Charsets.UTF_8).trim()
+        if (text.startsWith("[")) {
+            val arr = org.json.JSONArray(text)
+            require(arr.length() in 1..100) { "too many configs in .nex file" }
             (0 until arr.length()).map { i ->
-                // Header protection applies to every config in the file,
-                // exactly as in single import; payload values can only
-                // strengthen it, never weaken it.
-                val cfg = ConfigStore.fromJson(arr.getJSONObject(i), strictSecurity = true)
-                cfg.copy(
-                    id = System.currentTimeMillis() + i,
-                    locked = cfg.locked || h.optBoolean("locked", false),
-                    expiresAt = listOf(cfg.expiresAt, h.optLong("expiresAt", 0L))
-                        .filter { it > 0 }.minOrNull() ?: 0L,
-                )
+                val obj = arr.getJSONObject(i)
+                val cfg = ConfigStore.fromJson(obj, strictSecurity = true)
+                applyHeader(cfg, decrypted.header, obj.optLong("_issuedAt", 0L), null)
             }
-        }.getOrDefault(emptyList())
+        } else {
+            val obj = JSONObject(text)
+            val cfg = ConfigStore.fromJson(obj, strictSecurity = true)
+            listOf(applyHeader(cfg, decrypted.header, obj.optLong("_issuedAt", 0L), null))
+        }
+    }.getOrElse {
+        lastImportError = it.message ?: "Invalid .nex file"
+        emptyList()
     }
 
     /** nex:// quick-setup link: base64url of the .nex bytes. */
@@ -201,6 +253,7 @@ object NexFile {
         )
 
     fun fromLink(link: String): TunnelConfig? = runCatching {
+        require(link.length <= 6_000_000) { "nex link too large" }
         // Chat apps may wrap long links with real line breaks.
         val data = link.trim().removePrefix("nex://").filterNot { it.isWhitespace() }
         val bytes = android.util.Base64.decode(
@@ -211,21 +264,13 @@ object NexFile {
 
     /** Returns the config, or null if the file is invalid/tampered. */
     fun import(bytes: ByteArray): TunnelConfig? = runCatching {
-        if (!isNexFile(bytes)) return null
-        val headerLen = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
-        require(headerLen in 2..4096 && bytes.size > 6 + headerLen + 12 + 16) { "bad .nex layout" }
-        val header = bytes.copyOfRange(6, 6 + headerLen)
-        val nonce = bytes.copyOfRange(6 + headerLen, 6 + headerLen + 12)
-        val ct = bytes.copyOfRange(6 + headerLen + 12, bytes.size)
-        val h = JSONObject(String(header, Charsets.UTF_8))
-        if (!validHeader(h)) return null
-        val payload = gunzip(cipher(Cipher.DECRYPT_MODE, nonce, header).doFinal(ct))
-        val cfg = ConfigStore.fromJson(JSONObject(String(payload, Charsets.UTF_8)), strictSecurity = true)
-        cfg.copy(
-            id = System.currentTimeMillis(),
-            locked = cfg.locked || h.optBoolean("locked", false),
-            expiresAt = listOf(cfg.expiresAt, h.optLong("expiresAt", 0L))
-                .filter { it > 0 }.minOrNull() ?: 0L,
-        )
-    }.getOrNull()
+        lastImportError = null
+        val decrypted = decryptPayload(bytes)
+        val obj = JSONObject(String(decrypted.payload, Charsets.UTF_8))
+        val cfg = ConfigStore.fromJson(obj, strictSecurity = true)
+        applyHeader(cfg, decrypted.header, obj.optLong("_issuedAt", 0L), null)
+    }.getOrElse {
+        lastImportError = it.message ?: "Invalid .nex file"
+        null
+    }
 }

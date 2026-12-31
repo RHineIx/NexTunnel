@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -37,6 +41,26 @@ class NexVpnService : VpnService() {
     @Volatile private var startGeneration = 0
     @Volatile private var activeStartGen = 0
     private val startLock = Any()
+    @Volatile private var sessionSocksPort = 10808
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val underlyingNetworks = mutableSetOf<Network>()
+    // All start/stop commands run on one thread in arrival order: a
+    // stop can never overtake (and kill) a newer start, and vice versa.
+    private val commandExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "nextunnel-commands").apply { isDaemon = true }
+    }
+    @Volatile private var latestCommandSeq = 0
+    // Immutable snapshot of the running session; kill-switch recovery
+    // must restore THIS session, not whatever Settings say by then.
+    private data class SessionSnapshot(
+        val config: app.nextunnel.model.TunnelConfig,
+        val socksPort: Int, val dns1: String, val dns2: String,
+    )
+    @Volatile private var sessionSnapshot: SessionSnapshot? = null
+
+    private fun stopSelfIfLatest(seq: Int) {
+        if (seq == latestCommandSeq) stopSelf()
+    }
 
     // Expiry uses the rollback-guarded clock (see SecureTime): turning
     // the device clock back cannot extend an expired config.
@@ -47,41 +71,38 @@ class NexVpnService : VpnService() {
         when (intent?.action) {
             ACTION_STOP -> {
                 userStopped = true
-                stopTunnel()
-                stopSelf()
+                startGeneration++
+                val seq = ++latestCommandSeq
+                // Cut any in-flight readiness wait at once; the actual
+                // teardown is serialized behind earlier commands.
+                EngineManager.interruptStart()
+                commandExecutor.execute {
+                    stopTunnel(invalidateGeneration = false)
+                    stopSelfIfLatest(seq)
+                }
                 return START_NOT_STICKY
             }
             else -> {
-                // App, boot receiver and tile can all request start. Reserve the
-                // connecting state before the worker runs to reject duplicate starts.
-                // Blocked counts too: the kill switch is holding the TUN,
-                // and a fresh start over it would replace the interface
-                // (and leak the old fd) instead of unblocking cleanly.
-                if (TunnelState.connected.value || TunnelState.connecting.value ||
-                    TunnelState.blocked.value || reconnecting
+                // A queued stop (userStopped) does not reject a new
+                // start: it serializes behind the stop in order.
+                if ((TunnelState.connected.value || TunnelState.connecting.value ||
+                        TunnelState.blocked.value || reconnecting) && !userStopped
                 ) {
                     return START_STICKY
                 }
                 TunnelState.connecting.value = true
                 userStopped = false
-                // Foreground-service contract: must call startForeground
-                // promptly after startForegroundService, before any
-                // early-exit path in the worker can stopSelf.
                 runCatching { startForegroundNotification("Connecting…") }
-                reconnectAttempts = 0 // fresh user-initiated connect
+                reconnectAttempts = 0
                 val gen = ++startGeneration
-                // Engine startup waits for the SOCKS port: keep it off
-                // the main thread or the UI freezes (ANR).
-                Thread {
+                val seq = ++latestCommandSeq
+                commandExecutor.execute {
                     try {
-                        startTunnel(gen)
-                    } catch (e: Exception) {
-                        // Same rule as a false return: if the TUN is
-                        // already up and the kill switch is on, hold it
-                        // blocked instead of tearing down into a leak.
-                        enterBlockedOrStop("VPN startup failed: ${e.message}")
+                        startTunnel(gen, seq)
+                    } catch (e: Throwable) {
+                        enterBlockedOrStop("VPN startup failed: ${e.message}", seq)
                     }
-                }.apply { isDaemon = true; start() }
+                }
             }
         }
         return START_STICKY
@@ -110,7 +131,14 @@ class NexVpnService : VpnService() {
         return true
     }
 
-    private fun startTunnel(gen: Int = startGeneration) {
+    private fun failStart(seq: Int, reason: String) {
+        synchronized(startLock) { activeStartGen = 0 }
+        TunnelState.log("ERROR", reason)
+        TunnelState.connecting.value = false
+        stopSelfIfLatest(seq)
+    }
+
+    private fun startTunnel(gen: Int = startGeneration, seq: Int = latestCommandSeq) {
         synchronized(startLock) {
             if (gen != startGeneration) return
             activeStartGen = gen
@@ -119,22 +147,18 @@ class NexVpnService : VpnService() {
         val configs = ConfigStore.load(this)
         val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
         val config = configs.firstOrNull { it.id == selectedId }
-        if (config == null) {
-            TunnelState.log("ERROR", "No config selected")
-            TunnelState.connecting.value = false
-            stopSelf()
-            return
-        }
-        if (isExpired(config.expiresAt)) {
-            TunnelState.log("ERROR", "Config expired: ${config.name}")
-            TunnelState.connecting.value = false
-            stopSelf()
-            return
+        if (config == null) { failStart(seq, "No config selected"); return }
+        if (isExpired(config.expiresAt)) { failStart(seq, "Config expired: ${config.name}"); return }
+        EngineManager.unsupportedReason(config)?.let {
+            TunnelState.activeName.value = ""
+            failStart(seq, it); return
         }
         activeExpiresAt = config.expiresAt
         val socksPort = Settings.getInt(this, "localPort", 10808)
+        sessionSocksPort = socksPort
         val dns1 = Settings.getString(this, "dns1", "1.1.1.1")
         val dns2 = Settings.getString(this, "dns2", "9.9.9.9")
+        sessionSnapshot = SessionSnapshot(config, socksPort, dns1, dns2)
 
         TunnelState.connecting.value = true
         TunnelState.activeName.value = config.name
@@ -147,7 +171,7 @@ class NexVpnService : VpnService() {
         // (kill switch covers startup, not only mid-session drops).
         val builder = Builder()
             .setSession("NexTunnel · ${config.name}")
-            .setMtu(1500)
+            .setMtu(1400)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
             .setBlocking(false)
@@ -168,8 +192,7 @@ class NexVpnService : VpnService() {
             if (added == 0) {
                 TunnelState.log("ERROR", "Per-app proxy on but no valid apps selected")
                 EngineManager.stopAll()
-                TunnelState.connecting.value = false
-                stopSelf()
+                failStart(seq, "Per-app proxy: no valid apps")
                 return
             }
             TunnelState.log("INFO", "Per-app proxy: $added app(s) routed through tunnel")
@@ -190,23 +213,22 @@ class NexVpnService : VpnService() {
         }
         val pfd = builder.establish()
         if (pfd == null) {
-            TunnelState.log("ERROR", "VPN establish failed (permission?)")
             EngineManager.stopAll()
-            TunnelState.connecting.value = false
-            stopSelf()
+            failStart(seq, "VPN establish failed (permission?)")
             return
         }
         tunInterface = pfd
+        registerUnderlyingNetworkCallback()
         if (abortIfStale(gen, pfd)) return
         // 2) Core engine with local SOCKS inbound (our uid bypasses
         // the TUN, so its outbound socket cannot loop).
         if (!EngineManager.startEngine(this, config, socksPort, dns1, dns2)) {
-            enterBlockedOrStop("Engine failed to start")
+            enterBlockedOrStop("Engine failed to start", seq)
             return
         }
         if (abortIfStale(gen, pfd)) return
         if (!EngineManager.startTun2Socks(this, pfd, socksPort)) {
-            enterBlockedOrStop("tun2socks failed to start")
+            enterBlockedOrStop("tun2socks failed to start", seq)
             return
         }
         if (abortIfStale(gen, pfd)) return
@@ -271,8 +293,7 @@ class NexVpnService : VpnService() {
                     val nowMs = System.currentTimeMillis()
                     if (TunnelState.connected.value && nowMs - lastProbeAt >= 25_000) {
                         lastProbeAt = nowMs
-                        val socksPort = Settings.getInt(this, "localPort", 10808)
-                        if (EngineManager.probeUpstream(socksPort)) {
+                        if (EngineManager.probeUpstream(sessionSocksPort)) {
                             if (probeFailures > 0) {
                                 TunnelState.log("INFO", "Upstream probe recovered")
                             }
@@ -309,18 +330,29 @@ class NexVpnService : VpnService() {
                     startForegroundNotification("Reconnecting…", blocked = true)
                     EngineManager.stopAll()
                     var attempt = 0
-                    while (!userStopped && generation == monitorGeneration) {
+                    var restored = false
+                    // Bounded retries with growing backoff: a dead server
+                    // must not loop forever draining battery. After the
+                    // cap the TUN stays held blocked until manual stop.
+                    while (!userStopped && generation == monitorGeneration && attempt < 8) {
                         attempt++
-                        sleepInterruptible(minOf(2000L * attempt, 30_000L), generation)
+                        sleepInterruptible(minOf(2000L shl (attempt - 1), 60_000L), generation)
                         if (userStopped || generation != monitorGeneration) break
                         if (restartEnginesOnTun()) {
                             TunnelState.log("INFO", "Kill switch: tunnel restored (attempt $attempt)")
+                            restored = true
                             break
                         }
-                        TunnelState.log("WARN", "Kill switch: reconnect attempt $attempt failed, traffic still blocked")
+                        TunnelState.log("WARN", "Kill switch: reconnect attempt $attempt/8 failed, traffic still blocked")
                         EngineManager.stopAll()
                     }
                     reconnecting = false
+                    if (!restored && !userStopped && generation == monitorGeneration) {
+                        TunnelState.connecting.value = false
+                        TunnelState.blocked.value = true
+                        TunnelState.log("ERROR", "Kill switch: gave up after 8 attempts — traffic stays blocked until you disconnect")
+                        startForegroundNotification("Reconnect failed", blocked = true)
+                    }
                     break // restartEnginesOnTun spawns a fresh monitor
                 }
                 if (!Settings.getBool(this, "autoReconnect", true)) {
@@ -342,7 +374,7 @@ class NexVpnService : VpnService() {
                 stopTunnel()
                 val gen = startGeneration
                 sleepInterruptible(2000L * attempt, monitorGeneration)
-                if (!userStopped) startTunnel(gen)
+                if (!userStopped) startTunnel(gen, latestCommandSeq)
                 reconnecting = false
                 break // startTunnel spawns a fresh monitor
             }
@@ -356,21 +388,30 @@ class NexVpnService : VpnService() {
      */
     private fun restartEnginesOnTun(): Boolean {
         val pfd = tunInterface ?: return false
-        val configs = ConfigStore.load(this)
-        val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
-        val config = configs.firstOrNull { it.id == selectedId }
-            ?: return false
-        if (isExpired(config.expiresAt)) return false
-        activeExpiresAt = config.expiresAt
-        val socksPort = Settings.getInt(this, "localPort", 10808)
-        if (!EngineManager.startEngine(
-                this, config, socksPort,
+        // Restore the original session snapshot, not live Settings:
+        // changing port/DNS/selected config while blocked must not
+        // silently change what recovery brings back.
+        val snap = sessionSnapshot ?: run {
+            val configs = ConfigStore.load(this)
+            val selectedId = Settings.getLong(this, "selectedId", configs.firstOrNull()?.id ?: 0L)
+            val config = configs.firstOrNull { it.id == selectedId } ?: return false
+            SessionSnapshot(
+                config, Settings.getInt(this, "localPort", 10808),
                 Settings.getString(this, "dns1", "1.1.1.1"),
                 Settings.getString(this, "dns2", "9.9.9.9"),
             )
-        ) return false
+        }
+        val config = snap.config
+        if (isExpired(config.expiresAt)) return false
+        EngineManager.unsupportedReason(config)?.let {
+            TunnelState.log("ERROR", it)
+            return false
+        }
+        activeExpiresAt = config.expiresAt
+        sessionSocksPort = snap.socksPort
+        if (!EngineManager.startEngine(this, config, snap.socksPort, snap.dns1, snap.dns2)) return false
         if (userStopped) { EngineManager.stopAll(); return false }
-        if (!EngineManager.startTun2Socks(this, pfd, socksPort)) return false
+        if (!EngineManager.startTun2Socks(this, pfd, snap.socksPort)) return false
         if (userStopped) { EngineManager.stopAll(); return false }
         TunnelState.connected.value = true
         TunnelState.connecting.value = false
@@ -396,7 +437,7 @@ class NexVpnService : VpnService() {
      * on, hold it blocked (no leak) until manual disconnect;
      * otherwise tear down cleanly.
      */
-    private fun enterBlockedOrStop(reason: String) {
+    private fun enterBlockedOrStop(reason: String, seq: Int = latestCommandSeq) {
         EngineManager.stopAll()
         TunnelState.connecting.value = false
         if (Settings.getBool(this, "killSwitch", false) && tunInterface != null && !userStopped) {
@@ -406,19 +447,76 @@ class NexVpnService : VpnService() {
         } else {
             TunnelState.log("ERROR", reason)
             stopTunnel()
-            stopSelf()
+            stopSelfIfLatest(seq)
         }
     }
 
-    private fun stopTunnel() {
+    private fun applyUnderlyingNetworks() {
+        val best = synchronized(underlyingNetworks) { underlyingNetworks.firstOrNull() }
+        runCatching { setUnderlyingNetworks(best?.let { arrayOf(it) }) }
+    }
+
+    private fun registerUnderlyingNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        fun isUsable(network: Network): Boolean {
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (!isUsable(network)) return
+                synchronized(underlyingNetworks) { underlyingNetworks.add(network) }
+                applyUnderlyingNetworks()
+            }
+            override fun onLost(network: Network) {
+                synchronized(underlyingNetworks) { underlyingNetworks.remove(network) }
+                applyUnderlyingNetworks()
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                synchronized(underlyingNetworks) {
+                    if (isUsable(network)) underlyingNetworks.add(network)
+                    else underlyingNetworks.remove(network)
+                }
+                applyUnderlyingNetworks()
+            }
+        }
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+            // activeNetwork may be our own VPN: only seed usable ones.
+            cm.activeNetwork?.takeIf { isUsable(it) }?.let {
+                synchronized(underlyingNetworks) { underlyingNetworks.add(it) }
+                applyUnderlyingNetworks()
+            }
+        }
+    }
+
+    private fun unregisterUnderlyingNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        synchronized(underlyingNetworks) { underlyingNetworks.clear() }
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)
+                ?.unregisterNetworkCallback(callback)
+        }
+        runCatching { setUnderlyingNetworks(null) }
+    }
+
+    private fun stopTunnel(invalidateGeneration: Boolean = true) {
+        unregisterUnderlyingNetworkCallback()
         // Invalidate any in-flight reconnect loop: without this a manual
         // stop during backoff left `reconnecting` true and onStartCommand
         // silently rejected new starts (dead Connect/QS tile) for up to
         // the remaining backoff (30s kill switch / 10s auto-reconnect).
         reconnecting = false
         monitorGeneration++
-        // Invalidate any in-flight startup thread (see abortIfStale).
-        startGeneration++
+        if (invalidateGeneration) startGeneration++
         synchronized(startLock) { activeStartGen = 0 }
         SecureTime.persist(this)
         val wasActive = tunInterface != null ||
@@ -438,14 +536,29 @@ class NexVpnService : VpnService() {
 
     override fun onRevoke() {
         userStopped = true
-        stopTunnel()
-        stopSelf()
+        startGeneration++
+        val seq = ++latestCommandSeq
+        EngineManager.interruptStart()
+        // Teardown waits on engine exit: never on the main thread,
+        // and serialized with any queued start/stop command.
+        commandExecutor.execute {
+            stopTunnel(invalidateGeneration = false)
+            stopSelfIfLatest(seq)
+        }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        userStopped = true
+        EngineManager.interruptStart()
+        commandExecutor.execute { stopTunnel() }
         super.onDestroy()
+    }
+
+    private fun isArabic(): Boolean {
+        val choice = Settings.getString(this, "language", "system")
+        return choice == "ar" ||
+            (choice == "system" && java.util.Locale.getDefault().language == "ar")
     }
 
     private fun startForegroundNotification(name: String, blocked: Boolean = false) {
@@ -472,11 +585,17 @@ class NexVpnService : VpnService() {
             Notification.Builder(this)
         }
         val notification: Notification = builder
-            .setContentTitle(if (blocked) "NexTunnel blocked — kill switch" else "NexTunnel connected")
+            .setContentTitle(
+                if (isArabic()) {
+                    if (blocked) "NexTunnel محظور — الحظر عند انقطاع النفق" else "NexTunnel متصل"
+                } else {
+                    if (blocked) "NexTunnel blocked — kill switch" else "NexTunnel connected"
+                },
+            )
             .setContentText(name)
             .setSmallIcon(R.drawable.ic_tabler_shield_lock)
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "Disconnect", stopIntent).build())
+            .addAction(Notification.Action.Builder(null, if (isArabic()) "قطع الاتصال" else "Disconnect", stopIntent).build())
             .setOngoing(true)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

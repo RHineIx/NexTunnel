@@ -29,11 +29,8 @@ data class UpdateInfo(
 )
 
 /**
- * Session credentials for the local SOCKS inbound, once EngineManager
- * generates them per session. EngineManager should assign
- * [UpdateManager.socksCredentialsProvider] when a session starts (and clear
- * it on stop); until then this stays null and the proxy is used without
- * authentication, matching the current engine behaviour.
+ * Session credentials for the local SOCKS inbound. The default provider
+ * reads EngineManager's per-session credentials; null means no session.
  */
 fun interface SocksCredentialsProvider {
     /** (username, password) for the running session, or null if none. */
@@ -50,6 +47,14 @@ object UpdateManager {
 
     private val ALLOWED_HOSTS = setOf("api.github.com", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 
+    private const val MAX_APK_BYTES = 200L * 1024 * 1024
+    private const val MAX_JSON_BYTES = 2L * 1024 * 1024
+    private const val MAX_SHA_BYTES = 4096L
+    private const val MAX_HEADER_COUNT = 100
+    private const val MAX_HEADER_BYTES = 64 * 1024
+    private const val CHECK_DEADLINE_MS = 60_000L
+    private const val DOWNLOAD_DEADLINE_MS = 10 * 60_000L
+
     @Volatile
     var socksCredentialsProvider: SocksCredentialsProvider? =
         SocksCredentialsProvider {
@@ -65,10 +70,17 @@ object UpdateManager {
         @Volatile var cancelled: Boolean = false
         @Volatile var verified: Boolean = false
         @Volatile var error: String? = null
+        @Volatile var expectedHash: String = ""
+        @Volatile var activeResponse: HttpResponse? = null
+        val createdAt: Long = System.currentTimeMillis()
+        @Volatile var finishedAt: Long = 0L
+        val terminal: Boolean get() = progress == 100 || progress == -1
     }
 
     private val downloads = ConcurrentHashMap<Long, DownloadState>()
     private val nextId = AtomicLong(System.currentTimeMillis())
+    private val downloadLock = Any()
+    @Volatile private var activeDownloadId: Long = -1L
 
     // ---- transport ------------------------------------------------------
     // Manual HTTPS client. Android's HttpURLConnection cannot do SOCKS5
@@ -99,13 +111,16 @@ object UpdateManager {
         context: Context,
         start: URL,
         accept: String = "*/*",
+        deadlineMs: Long = CHECK_DEADLINE_MS,
     ): HttpResponse {
+        val deadline = System.nanoTime() + deadlineMs * 1_000_000L
         var url = start
         repeat(6) {
+            require(System.nanoTime() < deadline) { "Request deadline exceeded" }
             require(isAllowedUrl(url.toString())) {
                 "URL host not allowed: ${url.host}"
             }
-            val resp = httpGetOnce(context, url, accept)
+            val resp = httpGetOnce(context, url, accept, deadline)
             if (resp.status in 301..308 && resp.status != 304) {
                 val location = resp.headers["location"]
                 resp.close()
@@ -122,9 +137,10 @@ object UpdateManager {
         context: Context,
         url: URL,
         accept: String,
+        deadlineNanos: Long,
     ): HttpResponse {
         val host = url.host
-        val port = if (url.port > 0) url.port else 443
+        val port = 443
         val raw = if (TunnelState.connected.value) {
             val localPort =
                 app.nextunnel.data.Settings.getInt(context, "localPort", 10808)
@@ -135,7 +151,9 @@ object UpdateManager {
             }
         }
         try {
-            raw.soTimeout = 30_000
+            val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L)
+                .coerceIn(1L, 30_000L)
+            raw.soTimeout = remainingMs.toInt()
             val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(raw, host, port, true) as SSLSocket
             tls.sslParameters = tls.sslParameters.apply {
@@ -165,9 +183,14 @@ object UpdateManager {
             val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
                 ?: error("Malformed status line: $statusLine")
             val headers = mutableMapOf<String, String>()
+            var headerBytes = statusLine.length
             while (true) {
                 val line = readLine(input) ?: break
                 if (line.isEmpty()) break
+                headerBytes += line.length + 2
+                if (headers.size >= MAX_HEADER_COUNT || headerBytes > MAX_HEADER_BYTES) {
+                    error("HTTP headers too large")
+                }
                 val idx = line.indexOf(':')
                 if (idx > 0) {
                     headers[line.substring(0, idx).trim().lowercase()] =
@@ -321,11 +344,18 @@ object UpdateManager {
             val line = readChunkLine() ?: return false
             val size = line.substringBefore(';').trim()
                 .toLongOrNull(16) ?: throw IOException("Bad chunk size: $line")
+            if (size < 0 || size > MAX_APK_BYTES) throw IOException("Chunk too large")
             if (size == 0L) {
-                // Trailer headers until empty line.
+                // Trailer headers until empty line, bounded like headers.
+                var trailerBytes = 0
+                var trailerCount = 0
                 while (true) {
                     val trailer = readChunkLine() ?: break
                     if (trailer.isEmpty()) break
+                    trailerBytes += trailer.length + 2
+                    if (++trailerCount > MAX_HEADER_COUNT ||
+                        trailerBytes > MAX_HEADER_BYTES
+                    ) throw IOException("HTTP trailers too large")
                 }
                 finished = true
                 return false
@@ -382,6 +412,18 @@ object UpdateManager {
 
     // ---- check ----------------------------------------------------------
 
+    private fun readTextLimited(input: InputStream, maxBytes: Long): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            require(out.size() <= maxBytes) { "Response too large" }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     /** Newer release, or null if up to date. Throws on failure. */
     fun check(context: Context, currentVersion: String): UpdateInfo? {
         val resp = httpGet(
@@ -389,27 +431,42 @@ object UpdateManager {
         )
         try {
             if (resp.status != 200) error("HTTP ${resp.status}")
-            val json = JSONObject(resp.body.bufferedReader().readText())
+            if (resp.contentLength > MAX_JSON_BYTES) error("Release metadata too large")
+            val json = JSONObject(readTextLimited(resp.body, MAX_JSON_BYTES))
             val tag = json.optString("tag_name").removePrefix("v")
-            if (tag.isEmpty() || !isNewer(tag, currentVersion)) return null
-            var apkUrl = ""
-            var sha256Url = ""
+            if (!tag.matches(Regex("[0-9]+(\\.[0-9]+){1,3}([-+][0-9A-Za-z.-]+)?"))) {
+                return null
+            }
+            if (!isNewer(tag, currentVersion)) return null
+            // Pair the APK with its own .sha256 by exact name; prefer an
+            // arm64 asset. Never mix first-apk with first-sha.
+            val apks = mutableMapOf<String, String>()
+            val shas = mutableMapOf<String, String>()
             json.optJSONArray("assets")?.let { assets ->
                 for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
                     val name = a.optString("name")
                     val url = a.optString("browser_download_url")
+                    val size = a.optLong("size", 0L)
                     if (!isAllowedUrl(url)) continue
                     when {
-                        name.endsWith(".apk") && apkUrl.isEmpty() -> apkUrl = url
-                        name.endsWith(".apk.sha256") && sha256Url.isEmpty() ->
-                            sha256Url = url
+                        name.endsWith(".apk.sha256") -> shas[name.removeSuffix(".sha256")] = url
+                        name.endsWith(".apk") && size in 0..MAX_APK_BYTES -> apks[name] = url
                     }
                 }
             }
+            val paired = apks.keys.filter { it in shas }
+                .sortedWith(compareByDescending<String> { "arm64" in it.lowercase() }
+                    .thenBy { it })
+                .firstOrNull()
             val pageUrl = json.optString("html_url")
                 .takeIf { isAllowedUrl(it) } ?: ""
-            return UpdateInfo(tag, apkUrl, pageUrl, sha256Url)
+            return UpdateInfo(
+                tag,
+                paired?.let { apks[it] } ?: "",
+                pageUrl,
+                paired?.let { shas[it] } ?: "",
+            )
         } finally {
             resp.close()
         }
@@ -463,29 +520,58 @@ object UpdateManager {
      * [downloadProgress] / [installDownloaded] / [cancelDownload].
      */
     fun enqueueDownload(context: Context, info: UpdateInfo): Long {
-        val id = nextId.incrementAndGet()
-        val dir = File(context.filesDir, "updates").apply { mkdirs() }
-        val file = File(dir, "NexTunnel-${info.version}.apk")
-        val state = DownloadState(info, file)
-        downloads[id] = state
-        val appContext = context.applicationContext
-        Thread({ runDownload(appContext, state) }, "nex-update-download").start()
-        return id
+        synchronized(downloadLock) {
+            // Single-flight: a second request joins the running download
+            // instead of racing it on the same .part file.
+            val active = downloads[activeDownloadId]
+            if (active != null && !active.terminal && !active.cancelled) {
+                return activeDownloadId
+            }
+            pruneDownloadsLocked()
+            val id = nextId.incrementAndGet()
+            val dir = File(context.filesDir, "updates").apply { mkdirs() }
+            val safeVersion = info.version
+                .replace(Regex("[^0-9A-Za-z._-]"), "_")
+                .trim('.', '_').take(64).ifBlank { "unknown" }
+            val file = File(dir, "NexTunnel-$safeVersion.apk")
+            require(file.canonicalFile.parentFile == dir.canonicalFile) {
+                "Invalid update file name"
+            }
+            val state = DownloadState(info, file)
+            downloads[id] = state
+            activeDownloadId = id
+            val appContext = context.applicationContext
+            Thread({ runDownload(appContext, id, state) }, "nex-update-download").start()
+            return id
+        }
     }
 
-    private fun runDownload(context: Context, state: DownloadState) {
+    private fun pruneDownloadsLocked() {
+        val terminal = downloads.entries
+            .filter { it.value.terminal }
+            .sortedByDescending { it.value.finishedAt }
+        terminal.drop(4).forEach { downloads.remove(it.key) }
+    }
+
+    private fun runDownload(context: Context, id: Long, state: DownloadState) {
         val part = File(state.file.parentFile, state.file.name + ".part")
+        val deadline = System.nanoTime() + DOWNLOAD_DEADLINE_MS * 1_000_000L
         try {
             require(isAllowedUrl(state.info.apkUrl)) { "APK URL host not allowed" }
             require(isAllowedUrl(state.info.sha256Url)) {
-                "No SHA-256 asset for this release"
+                "No paired SHA-256 asset for this release"
             }
-            val expectedHash = fetchExpectedHash(context, state.info.sha256Url)
+            val expectedHash = fetchExpectedHash(context, state)
+            state.expectedHash = expectedHash
 
-            val resp = httpGet(context, URL(state.info.apkUrl))
+            val resp = httpGet(
+                context, URL(state.info.apkUrl), deadlineMs = DOWNLOAD_DEADLINE_MS,
+            )
+            state.activeResponse = resp
             try {
                 if (resp.status != 200) error("HTTP ${resp.status}")
                 val total = resp.contentLength
+                if (total > MAX_APK_BYTES) error("Update APK too large")
                 val digest = MessageDigest.getInstance("SHA-256")
                 var done = 0L
                 resp.body.use { input ->
@@ -493,11 +579,15 @@ object UpdateManager {
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             if (state.cancelled) error("cancelled")
+                            if (System.nanoTime() > deadline) {
+                                error("Download deadline exceeded")
+                            }
                             val n = input.read(buf)
                             if (n < 0) break
+                            done += n
+                            if (done > MAX_APK_BYTES) error("Update APK too large")
                             out.write(buf, 0, n)
                             digest.update(buf, 0, n)
-                            done += n
                             state.progress =
                                 if (total > 0) (done * 100 / total).toInt()
                                     .coerceIn(0, 99)
@@ -505,19 +595,23 @@ object UpdateManager {
                         }
                     }
                 }
+                if (total > 0 && done != total) error("Download truncated")
                 val actualHash = digest.digest().toHex()
                 if (!actualHash.equals(expectedHash, ignoreCase = true)) {
                     error("SHA-256 mismatch")
                 }
             } finally {
+                state.activeResponse = null
                 resp.close()
             }
 
-            if (!verifyApkCertificate(context, part)) {
-                error("Signing certificate mismatch")
+            if (!verifyApk(context, part, state.info)) {
+                error("APK verification failed")
             }
-            if (state.file.exists()) state.file.delete()
-            if (!part.renameTo(state.file)) error("Could not store update APK")
+            if (!part.renameTo(state.file)) {
+                part.copyTo(state.file, overwrite = true)
+                part.delete()
+            }
             state.verified = true
             state.progress = 100
         } catch (e: Exception) {
@@ -526,25 +620,37 @@ object UpdateManager {
             state.error = e.message
             state.progress = -1
             TunnelState.log("ERROR", "Update download failed: ${e.message}")
+        } finally {
+            state.activeResponse = null
+            state.finishedAt = System.currentTimeMillis()
+            synchronized(downloadLock) {
+                if (activeDownloadId == id) activeDownloadId = -1L
+                pruneDownloadsLocked()
+            }
         }
     }
 
-    private fun fetchExpectedHash(context: Context, url: String): String {
-        val resp = httpGet(context, URL(url))
+    private fun fetchExpectedHash(context: Context, state: DownloadState): String {
+        val resp = httpGet(context, URL(state.info.sha256Url))
+        state.activeResponse = resp
         try {
             if (resp.status != 200) error("SHA-256 fetch HTTP ${resp.status}")
-            val text = resp.body.bufferedReader().readText()
+            if (resp.contentLength > MAX_SHA_BYTES) error("SHA-256 asset too large")
+            val text = readTextLimited(resp.body, MAX_SHA_BYTES)
             return Regex("[0-9a-fA-F]{64}").find(text)?.value
                 ?: error("SHA-256 asset malformed")
         } finally {
+            state.activeResponse = null
             resp.close()
         }
     }
 
-    /** Archive must be this app, signed with the release certificate. */
-    private fun verifyApkCertificate(context: Context, apk: File): Boolean {
+    /** Archive must be this app, newer than installed, arm64-only, and
+     *  signed by exactly the release certificate. */
+    private fun verifyApk(context: Context, apk: File, info: UpdateInfo): Boolean {
+        if (!apk.exists() || apk.length() !in 1..MAX_APK_BYTES) return false
         val pm = context.packageManager
-        val info = if (Build.VERSION.SDK_INT >= 28) {
+        val archive = if (Build.VERSION.SDK_INT >= 28) {
             pm.getPackageArchiveInfo(
                 apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES,
             )
@@ -552,17 +658,51 @@ object UpdateManager {
             @Suppress("DEPRECATION")
             pm.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES)
         } ?: return false
-        if (info.packageName != context.packageName) return false
+        if (archive.packageName != context.packageName) return false
+        val archiveVersion = archive.versionName?.removePrefix("v") ?: return false
+        if (archiveVersion != info.version) return false
+        val archiveCode = if (Build.VERSION.SDK_INT >= 28) {
+            archive.longVersionCode
+        } else {
+            @Suppress("DEPRECATION") archive.versionCode.toLong()
+        }
+        val installed = runCatching {
+            val current = pm.getPackageInfo(context.packageName, 0)
+            if (Build.VERSION.SDK_INT >= 28) current.longVersionCode
+            else @Suppress("DEPRECATION") current.versionCode.toLong()
+        }.getOrDefault(0L)
+        if (archiveCode <= installed) return false
+        // Release workflow versionCode formula; reject a mismatch when
+        // the version is in the formula's valid range.
+        val parts = info.version.substringBefore('-').split('.')
+            .map { it.toIntOrNull() }
+        if (parts.size == 3 && parts.all { it != null } &&
+            parts[1]!! < 100 && parts[2]!! < 100
+        ) {
+            val expected = parts[0]!! * 10_000L + parts[1]!! * 100L + parts[2]!!
+            if (archiveCode != expected) return false
+        }
         val certs = if (Build.VERSION.SDK_INT >= 28) {
-            info.signingInfo?.apkContentsSigners
+            archive.signingInfo?.apkContentsSigners
         } else {
             @Suppress("DEPRECATION")
-            info.signatures
+            archive.signatures
         } ?: return false
-        return certs.any { sig ->
-            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
-                .toHex() == RELEASE_CERT_SHA256
-        }
+        if (certs.size != 1) return false
+        val certOk = MessageDigest.getInstance("SHA-256")
+            .digest(certs[0].toByteArray()).toHex() == RELEASE_CERT_SHA256
+        if (!certOk) return false
+        // arm64-only app: require arm64 native libs, reject other ABIs.
+        return runCatching {
+            java.util.zip.ZipFile(apk).use { zip ->
+                val abis = zip.entries().asSequence()
+                    .map { it.name }
+                    .filter { it.startsWith("lib/") && it.endsWith(".so") }
+                    .map { it.removePrefix("lib/").substringBefore('/') }
+                    .toSet()
+                abis == setOf("arm64-v8a")
+            }
+        }.getOrDefault(false)
     }
 
     /** Progress 0..100 (100 = downloaded AND verified), -1 failed/cancelled,
@@ -577,6 +717,9 @@ object UpdateManager {
         downloads[id]?.let {
             it.cancelled = true
             it.progress = -1
+            // Closing the socket interrupts a blocked read immediately,
+            // instead of waiting for the read timeout.
+            runCatching { it.activeResponse?.close() }
         }
     }
 
@@ -588,12 +731,43 @@ object UpdateManager {
     fun installDownloaded(context: Context, id: Long): Boolean {
         val state = downloads[id] ?: return false
         if (!state.verified || !state.file.exists()) return false
+        // Hash + copy run off the caller's thread (UI): ~29MB must not
+        // freeze the screen. Failure lands in state.error/progress.
+        Thread { installDownloadedSync(context.applicationContext, id) }
+            .apply { isDaemon = true; name = "nex-update-install" }.start()
+        return true
+    }
+
+    private fun installDownloadedSync(context: Context, id: Long): Boolean {
+        val state = downloads[id] ?: return false
+        if (!state.verified || !state.file.exists()) return false
+        // Re-verify at install time: the file may have been replaced
+        // between download verification and now.
+        val hashOk = state.expectedHash.isNotEmpty() && runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            state.file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            digest.digest().toHex().equals(state.expectedHash, ignoreCase = true)
+        }.getOrDefault(false)
+        if (!hashOk || !verifyApk(context, state.file, state.info)) {
+            state.verified = false
+            state.progress = -1
+            state.error = "Update file failed re-verification"
+            return false
+        }
+        var sessionId = -1
         return runCatching {
             val installer = context.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL,
             ).apply { setAppPackageName(context.packageName) }
-            val sessionId = installer.createSession(params)
+            sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
                 state.file.inputStream().use { input ->
                     session.openWrite("update.apk", 0, state.file.length()).use { out ->
@@ -614,6 +788,11 @@ object UpdateManager {
             }
             true
         }.getOrElse {
+            if (sessionId >= 0) {
+                runCatching {
+                    context.packageManager.packageInstaller.abandonSession(sessionId)
+                }
+            }
             TunnelState.log("ERROR", "Update install failed: ${it.message}")
             false
         }
@@ -633,7 +812,8 @@ object UpdateManager {
 
     private fun isAllowedUrl(url: String): Boolean = runCatching {
         val u = URL(url)
-        u.protocol == "https" && u.host in ALLOWED_HOSTS
+        u.protocol == "https" && u.host in ALLOWED_HOSTS &&
+            (u.port == -1 || u.port == 443) && u.userInfo == null
     }.getOrDefault(false)
 
     private fun ByteArray.toHex(): String =

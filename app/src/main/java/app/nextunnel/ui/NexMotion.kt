@@ -1,7 +1,10 @@
 package app.nextunnel.ui
 
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -10,11 +13,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -35,13 +39,52 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 internal val NexMotionEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
+// Last reduced-motion reading from composition, for the non-composable
+// pageMotion below (its transitionSpec call site cannot read locals).
+private var reducedMotionCached by mutableStateOf(false)
+
+/**
+ * The system "remove animations" setting zeroes the animator (and usually
+ * the transition) duration scale; honour either being off.
+ */
+@Composable
+internal fun rememberReducedMotion(): Boolean {
+    val context = LocalContext.current
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumeTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val reduced = remember(context, resumeTick) {
+        val resolver = context.contentResolver
+        Settings.Global.getFloat(
+            resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        ) == 0f || Settings.Global.getFloat(
+            resolver, Settings.Global.TRANSITION_ANIMATION_SCALE, 1f,
+        ) == 0f
+    }
+    SideEffect { reducedMotionCached = reduced }
+    return reduced
+}
+
 internal fun pageMotion(forward: Boolean): ContentTransform {
-    val direction = if (forward) 1 else -1
+    if (reducedMotionCached) {
+        return EnterTransition.None togetherWith ExitTransition.None
+    }
+    // Layout direction mirrors the language (MainActivity): in RTL the
+    // next page enters from the left, so the travel sign flips.
+    val direction = (if (forward) 1 else -1) * (if (I18n.isArabic) -1 else 1)
     return (fadeIn(tween(220, easing = NexMotionEasing)) +
         slideInHorizontally(tween(240, easing = NexMotionEasing)) { direction * it / 24 })
         .togetherWith(
@@ -70,6 +113,52 @@ internal fun Modifier.softClickable(
         )
 }
 
+/** softClickable's ripple + press scale, with Switch toggle semantics. */
+@Composable
+internal fun Modifier.softToggleable(
+    value: Boolean,
+    shape: androidx.compose.ui.graphics.Shape =
+        androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+    onValueChange: (Boolean) -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return this
+        .clip(shape)
+        .pressFeedback(source)
+        .toggleable(
+            value = value,
+            interactionSource = source,
+            indication = androidx.compose.material3.ripple(
+                color = NexColors.AccentSoft.copy(alpha = 0.35f),
+            ),
+            role = Role.Switch,
+            onValueChange = onValueChange,
+        )
+}
+
+/** softClickable's ripple + press scale, with RadioButton semantics. */
+@Composable
+internal fun Modifier.softSelectable(
+    selected: Boolean,
+    shape: androidx.compose.ui.graphics.Shape =
+        androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+    onClick: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return this
+        .clip(shape)
+        .pressFeedback(source)
+        .selectable(
+            selected = selected,
+            interactionSource = source,
+            indication = androidx.compose.material3.ripple(
+                color = NexColors.AccentSoft.copy(alpha = 0.35f),
+            ),
+            role = Role.RadioButton,
+            onClick = onClick,
+        )
+}
+
 /** Reuse the existing ripple; add a tiny, non-layout-changing press response. */
 @Composable
 internal fun Modifier.motionClickable(
@@ -83,8 +172,9 @@ internal fun Modifier.motionClickable(
 @Composable
 internal fun Modifier.pressFeedback(source: MutableInteractionSource): Modifier {
     val pressed by source.collectIsPressedAsState()
+    val reducedMotion = rememberReducedMotion()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.985f else 1f,
+        targetValue = if (pressed && !reducedMotion) 0.985f else 1f,
         animationSpec = tween(if (pressed) 90 else 180, easing = NexMotionEasing),
         label = "press",
     )
@@ -101,13 +191,20 @@ internal fun <T : Any> NexAnimatedDialog(
     content: @Composable (T, Modifier) -> Unit,
 ) {
     var retained by remember { mutableStateOf(target) }
+    val reducedMotion = rememberReducedMotion()
     val transition = updateTransition(targetState = target != null, label = "dialog")
     val alpha by transition.animateFloat(
-        transitionSpec = { tween(if (targetState) 200 else 150, easing = NexMotionEasing) },
+        transitionSpec = {
+            if (reducedMotion) snap()
+            else tween(if (targetState) 200 else 150, easing = NexMotionEasing)
+        },
         label = "dialogAlpha",
     ) { if (it) 1f else 0f }
     val scale by transition.animateFloat(
-        transitionSpec = { tween(if (targetState) 220 else 150, easing = NexMotionEasing) },
+        transitionSpec = {
+            if (reducedMotion) snap()
+            else tween(if (targetState) 220 else 150, easing = NexMotionEasing)
+        },
         label = "dialogScale",
     ) { if (it) 1f else 0.96f }
 
@@ -195,11 +292,25 @@ internal fun DialogInputScope(content: @Composable () -> Unit) {
 /** One clock per page entry; data updates and newly inserted rows never restart it. */
 internal val LocalEntranceClock = compositionLocalOf<androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>?> { null }
 
+// Keys whose entrance already played this process; a keyed scope enters
+// only the first time, later visits start settled. Unkeyed scopes keep
+// the old behaviour (enter on every mount) until callers pass a key.
+private val playedEntranceKeys = mutableSetOf<Any>()
+
 @Composable
-internal fun EntranceScope(content: @Composable () -> Unit) {
-    val clock = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(Unit) {
-        clock.animateTo(1f, tween(600, easing = androidx.compose.animation.core.LinearEasing))
+internal fun EntranceScope(key: Any? = null, content: @Composable () -> Unit) {
+    val reducedMotion = rememberReducedMotion()
+    val alreadyPlayed = remember(key) { key != null && key in playedEntranceKeys }
+    val clock = remember(key) {
+        androidx.compose.animation.core.Animatable(
+            if (reducedMotion || alreadyPlayed) 1f else 0f,
+        )
+    }
+    LaunchedEffect(key) {
+        if (key != null) playedEntranceKeys += key
+        if (!reducedMotion && !alreadyPlayed && clock.value < 1f) {
+            clock.animateTo(1f, tween(600, easing = androidx.compose.animation.core.LinearEasing))
+        }
     }
     CompositionLocalProvider(LocalEntranceClock provides clock, content = content)
 }
