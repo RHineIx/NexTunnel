@@ -1,6 +1,6 @@
 # Engine phase notes (from rhine-tunnel build kit, 2026-12-12)
 
-Reference kit saved in `docs/rhine-tunnel-kit/`. Key points for wiring the UI
+Historical notes from the original engine research kit (removed 2027-01-02). Key points for wiring the UI
 to a real tunnel engine:
 
 ## What the kit gives us

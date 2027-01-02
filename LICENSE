@@ -29,7 +29,7 @@ remain under their own licenses and are not covered by the MIT license
 above. In particular:
 
 - Xray-core (legacy and modern engines) — Mozilla Public License 2.0
-  (MPL-2.0); see docs/rhine-tunnel-kit/licenses/Xray-core-MPL-2.0.txt.
+  (MPL-2.0); see licenses/Xray-core-MPL-2.0.txt.
 - tun2socks (xjasonlyu/tun2socks) — MIT License.
 - Other Go, Kotlin, and AndroidX dependencies retain the licenses stated
   in their respective modules.
