@@ -231,18 +231,24 @@ object ConfigStore {
             out.channel.force(true)
         }
         check(decrypt(tmp.readBytes()) == plain) { "config store verify failed" }
-        val moved = runCatching {
-            java.nio.file.Files.move(
-                tmp.toPath(), target.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            )
-        }.isSuccess || runCatching {
-            java.nio.file.Files.move(
-                tmp.toPath(), target.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-            )
-        }.isSuccess
+        // Files.move needs API 26; on Android 7 renameTo within the same
+        // directory is the same atomic replace.
+        val moved = if (android.os.Build.VERSION.SDK_INT >= 26) {
+            runCatching {
+                java.nio.file.Files.move(
+                    tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.isSuccess || runCatching {
+                java.nio.file.Files.move(
+                    tmp.toPath(), target.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            }.isSuccess
+        } else {
+            tmp.renameTo(target)
+        }
         check(moved) { "config store rename failed" }
         runCatching {
             val fd = android.system.Os.open(

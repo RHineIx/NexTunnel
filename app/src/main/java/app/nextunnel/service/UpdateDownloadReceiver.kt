@@ -49,9 +49,11 @@ class UpdateDownloadReceiver : BroadcastReceiver() {
 
     private fun notify(context: Context, title: String, text: String, tap: Intent?) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("updates", "Updates", NotificationManager.IMPORTANCE_HIGH),
-        )
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel("updates", "Updates", NotificationManager.IMPORTANCE_HIGH),
+            )
+        }
         val builder = NotificationCompat.Builder(context, "updates")
             .setSmallIcon(R.drawable.ic_tabler_download)
             .setContentTitle(title)

@@ -3,9 +3,23 @@ package app.nextunnel.ui
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
@@ -44,6 +58,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -152,24 +168,17 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 .padding(horizontal = 18.dp),
         ) {
             RegisterPageHeader {
-            CompactScreenTitle(
-                title = tr("Proxy logs"),
-                sideWidth = 96.dp,
-                leading = {
-                    IconButton(onClick = {
-                        if (frozen == null) frozen = logs
-                        else { frozen = null; followLatest = true }
-                    }) {
-                        Icon(
-                            painterResource(
-                                if (frozen != null) R.drawable.ic_tabler_player_play
-                                else R.drawable.ic_tabler_player_pause,
-                            ),
-                            contentDescription = if (frozen != null) tr("Resume") else tr("Pause"),
-                            tint = if (frozen != null) NexColors.Amber else NexColors.TextSecondary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(72.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Text(
+                        tr("Logs"),
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NexColors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
                     IconButton(onClick = {
                         clipboard.setText(AnnotatedString(logsText()))
                         android.widget.Toast.makeText(
@@ -179,18 +188,15 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     }) {
                         Icon(painterResource(R.drawable.ic_tabler_copy), tr("Copy"), tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
                     }
-                },
-                trailing = {
                     IconButton(onClick = { exportLauncher.launch("nextunnel-logs.txt") }) {
                         Icon(painterResource(R.drawable.ic_tabler_download), tr("Export"), tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
                     }
                     IconButton(onClick = { clearConfirm = true }) {
                         Icon(painterResource(R.drawable.ic_tabler_trash), tr("Clear"), tint = NexColors.TextSecondary, modifier = Modifier.size(22.dp))
                     }
-                },
-            )
+                }
             }
-            Spacer(Modifier.height(CompactHeaderHeight))
+            Spacer(Modifier.height(92.dp))
             Spacer(Modifier.height(10.dp))
             Row(modifier = Modifier.cardEntrance(0), verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -210,29 +216,6 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                     fontSize = 12.5.sp, color = NexColors.TextSecondary,
                     modifier = Modifier.weight(1f),
                 )
-                val live = frozen == null && followLatest && !dragging && !listState.canScrollForward
-                val liveColor by animateColorAsState(
-                    if (live) NexColors.Teal else NexColors.TextSecondary,
-                    tween(160, easing = NexMotionEasing), label = "liveColor",
-                )
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .widthIn(min = 48.dp)
-                        .semantics(mergeDescendants = true) { role = Role.Button }
-                        .motionClickable {
-                            frozen = null
-                            followLatest = true
-                        }
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        if (frozen != null) tr("PAUSED") else tr("LIVE"),
-                        fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
-                        color = liveColor,
-                    )
-                }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth().cardEntrance(1), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -278,7 +261,7 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().weight(1f).cardEntrance(2),
                     state = listState,
-                    contentPadding = PaddingValues(top = 10.dp, bottom = navClearance),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = navClearance + 86.dp),
                 ) {
                     items(visible, key = { it.id }) { entry ->
                         Row(modifier = Modifier.padding(vertical = 5.dp)) {
@@ -300,6 +283,94 @@ internal fun LogsScreen(logs: List<LogLine>, onClear: () -> Unit) {
                         }
                     }
                 }
+            }
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = navClearance + 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // LIVE: only while scrolled away from the latest line.
+            AnimatedVisibility(
+                visible = listState.canScrollForward,
+                enter = slideInVertically(
+                    spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                ) { it / 2 } + fadeIn(tween(180, easing = NexMotionEasing)) +
+                    scaleIn(
+                        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                        initialScale = 0.7f,
+                    ),
+                exit = slideOutVertically(tween(180, easing = NexMotionEasing)) { it / 2 } +
+                    fadeOut(tween(150, easing = NexMotionEasing)) +
+                    scaleOut(tween(180, easing = NexMotionEasing), targetScale = 0.7f),
+            ) {
+                val liveBorder by animateColorAsState(
+                    NexColors.Accent, tween(240, easing = NexMotionEasing), label = "liveBorder",
+                )
+                val liveTint by animateColorAsState(
+                    NexColors.AccentSoft, tween(240, easing = NexMotionEasing), label = "liveTint",
+                )
+                val bob = rememberInfiniteTransition(label = "liveBob")
+                val bobY by bob.animateFloat(
+                    initialValue = -2f, targetValue = 2f,
+                    animationSpec = infiniteRepeatable(
+                        tween(650, easing = NexMotionEasing), RepeatMode.Reverse,
+                    ),
+                    label = "liveBobY",
+                )
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .shadow(8.dp, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(NexColors.Surface)
+                        .border(1.dp, liveBorder, RoundedCornerShape(16.dp))
+                        .semantics { contentDescription = tr("LIVE") }
+                        .motionClickable {
+                            frozen = null
+                            followLatest = true
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_tabler_chevron_down),
+                        contentDescription = null,
+                        tint = liveTint,
+                        modifier = Modifier.size(24.dp)
+                            .graphicsLayer { translationY = bobY },
+                    )
+                }
+            }
+            val pauseBg by animateColorAsState(
+                if (frozen != null) NexColors.Amber else NexColors.Accent,
+                tween(180, easing = NexMotionEasing), label = "pauseBg",
+            )
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .shadow(12.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(pauseBg)
+                    .semantics {
+                        contentDescription = if (frozen != null) tr("Resume") else tr("Pause")
+                    }
+                    .motionClickable {
+                        if (frozen == null) frozen = logs
+                        else { frozen = null; followLatest = true }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(
+                        if (frozen != null) R.drawable.ic_tabler_player_play
+                        else R.drawable.ic_tabler_player_pause,
+                    ),
+                    contentDescription = null,
+                    tint = if (frozen != null) Color(0xFF2A1A00) else NexColors.OnAccent,
+                    modifier = Modifier.size(26.dp),
+                )
             }
         }
     }
