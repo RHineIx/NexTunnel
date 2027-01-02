@@ -106,4 +106,5 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling.preview)
     implementation("com.google.zxing:core:3.5.3")
     implementation(libs.haze)
+    testImplementation("junit:junit:4.13.2")
 }

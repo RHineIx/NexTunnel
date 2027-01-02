@@ -10,7 +10,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
@@ -30,7 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,9 +61,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -82,8 +89,10 @@ import app.nextunnel.data.Settings
 import app.nextunnel.engine.TunnelState
 import app.nextunnel.model.TunnelConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetSocketAddress
 import java.net.Socket
 @Composable
@@ -109,39 +118,69 @@ internal fun ConfigsScreen(
     var qrTarget by remember { mutableStateOf<TunnelConfig?>(null) }
     var scanOpen by remember { mutableStateOf(false) }
     var pinging by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    // Long-press drag reorder: the dragged card follows the finger while
-    // neighbours swap live once it crosses half their height.
+    // Long-press drag reorder. The list itself is NOT mutated while
+    // dragging: the dragged card follows the finger, neighbours glide
+    // aside by one slot, and the reorder is committed exactly once,
+    // after the drop animation lands the card in its final slot.
+    // Mutating the list on every swap (the old approach) forced a
+    // recomposition + persist per crossing and made neighbours jump
+    // to their new slot for a frame before their FLIP offset applied
+    // in LaunchedEffect — the visible flicker/ghost copy.
     var draggingId by remember { mutableStateOf<Long?>(null) }
+    var dragStartIndex by remember { mutableIntStateOf(-1) }
+    var dragTargetIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    // After release the card springs from its drop offset into place
-    // instead of snapping; settlingId keeps it raised while it lands.
-    var settlingId by remember { mutableStateOf<Long?>(null) }
-    var settleOffsetY by remember { mutableFloatStateOf(0f) }
+    // True from finger-up until the card lands and the commit applies;
+    // neighbours keep their shifted positions during the settle.
+    var settling by remember { mutableStateOf(false) }
     val cardHeights = remember { mutableStateMapOf<Long, Int>() }
     val reducedMotion = rememberReducedMotion()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
 
-    fun endDrag() {
+    fun heightsSnapshot(): List<Int> = configs.map { cardHeights[it.id] ?: 0 }
+
+    fun endDrag(commit: Boolean) {
         val id = draggingId ?: return
-        draggingId = null
-        if (reducedMotion || dragOffsetY == 0f) {
+        if (settling) return
+        val start = dragStartIndex
+        val target = if (commit) dragTargetIndex else start
+        // Freeze the target so neighbours hold their glide while the
+        // dragged card springs into the final slot (or back home).
+        dragTargetIndex = target
+        val heights = heightsSnapshot()
+        val gapPx = with(density) { 12.dp.toPx() }
+        val landing = slotDisplacement(start, target, heights, gapPx)
+        fun finish() {
+            // Commit and clear drag state in the same frame: layout
+            // moves to the final slots exactly as offsets reach zero,
+            // so nothing visibly jumps.
+            if (commit && target != start && start in configs.indices &&
+                target in configs.indices
+            ) {
+                onReorder(start, target)
+            }
+            draggingId = null
+            dragStartIndex = -1
+            dragTargetIndex = -1
             dragOffsetY = 0f
+            settling = false
+        }
+        if (reducedMotion || dragOffsetY == landing) {
+            finish()
             return
         }
-        settlingId = id
-        settleOffsetY = dragOffsetY
-        dragOffsetY = 0f
+        settling = true
         scope.launch {
             animate(
-                initialValue = settleOffsetY,
-                targetValue = 0f,
+                initialValue = dragOffsetY,
+                targetValue = landing,
                 animationSpec = spring(
-                    dampingRatio = 0.85f,
+                    dampingRatio = 0.9f,
                     stiffness = Spring.StiffnessMediumLow,
                 ),
-            ) { value, _ -> settleOffsetY = value }
-            if (settlingId == id) settlingId = null
+            ) { value, _ -> dragOffsetY = value }
+            if (draggingId == id) finish()
         }
     }
 
@@ -481,27 +520,46 @@ internal fun ConfigsScreen(
                 tween(220, easing = NexMotionEasing), label = "configBorder",
             )
             val isDragging = draggingId == config.id
-            val isSettling = settlingId == config.id
-            // Neighbour slide (FLIP): when a swap moves this card to a new
-            // index, start it visually where it was and spring to place,
-            // so neighbours glide instead of jumping.
-            val flip = remember { Animatable(0f) }
-            var prevIndex by remember { mutableIntStateOf(index) }
-            LaunchedEffect(index) {
-                if (prevIndex != index) {
-                    val delta = prevIndex - index
-                    prevIndex = index
-                    if (!isDragging && !reducedMotion) {
-                        val step = (cardHeights[draggingId ?: config.id] ?: cardHeights[config.id] ?: 0) +
-                            with(density) { 12.dp.toPx() }
-                        flip.snapTo(flip.value + delta * step)
-                        flip.animateTo(
-                            0f,
-                            spring(
-                                dampingRatio = 0.85f,
-                                stiffness = Spring.StiffnessMediumLow,
-                            ),
-                        )
+            // Neighbours glide aside by exactly one dragged slot while
+            // the dragged card is over their position. The shift target
+            // only changes when the drop target changes (not per drag
+            // pixel), and the spring runs in the draw phase, so cards
+            // and their text never recompose or flicker mid-drag.
+            val gapPx = with(density) { 12.dp.toPx() }
+            val shiftTarget = if (draggingId == null || isDragging) 0f else {
+                neighbourShift(
+                    index, dragStartIndex, dragTargetIndex,
+                    (cardHeights[draggingId] ?: 0) + gapPx,
+                )
+            }
+            // Manual offset state (not animateFloatAsState) so the
+            // commit frame can snap it to zero synchronously during
+            // composition: at commit the layout itself moves by the
+            // shift amount, and an animated return to zero would
+            // double-apply it — a jump plus a ghost glide.
+            var neighbourOffset by remember { mutableFloatStateOf(0f) }
+            var neighbourVelocity by remember { mutableFloatStateOf(0f) }
+            if (draggingId == null && neighbourOffset != 0f) {
+                neighbourOffset = 0f
+                neighbourVelocity = 0f
+            }
+            LaunchedEffect(shiftTarget) {
+                if (draggingId == null) return@LaunchedEffect
+                if (reducedMotion) {
+                    neighbourOffset = shiftTarget
+                    neighbourVelocity = 0f
+                } else {
+                    animate(
+                        initialValue = neighbourOffset,
+                        targetValue = shiftTarget,
+                        initialVelocity = neighbourVelocity,
+                        animationSpec = spring(
+                            dampingRatio = 0.9f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                    ) { value, velocity ->
+                        neighbourOffset = value
+                        neighbourVelocity = velocity
                     }
                 }
             }
@@ -519,25 +577,114 @@ internal fun ConfigsScreen(
                 ),
                 label = "dragShadow",
             )
+            // Measured bounds (root coordinates) for whole-card tap:
+            // a tap selects the config anywhere on the card except
+            // the header (its selectable already handles the tap,
+            // with ripple) and the action buttons (their own clicks).
+            val latestConfigs by rememberUpdatedState(configs)
+            val latestOnSelect by rememberUpdatedState(onSelect)
+            var cardOrigin by remember { mutableStateOf(Offset.Zero) }
+            var headerRect by remember { mutableStateOf<Rect?>(null) }
+            val buttonRects = remember { mutableStateMapOf<String, Rect>() }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .zIndex(if (isDragging || isSettling) 1f else 0f)
+                    .zIndex(if (isDragging) 1f else 0f)
                     .graphicsLayer {
-                        translationY = when {
-                            isDragging -> dragOffsetY
-                            isSettling -> settleOffsetY
-                            else -> flip.value
-                        }
+                        translationY = if (isDragging) dragOffsetY else neighbourOffset
                         scaleX = liftScale
                         scaleY = liftScale
                     }
                     .shadow(liftShadow, RoundedCornerShape(24.dp))
-                    .onGloballyPositioned { cardHeights[config.id] = it.size.height }
+                    .onGloballyPositioned {
+                        // Write only on change: a same-value write on
+                        // every layout pass invalidates readers and
+                        // can restart animations mid-drag.
+                        if (cardHeights[config.id] != it.size.height) {
+                            cardHeights[config.id] = it.size.height
+                        }
+                        val origin = it.positionInRoot()
+                        if (cardOrigin != origin) cardOrigin = origin
+                    }
                     .cardEntrance(index + 1)
                     .clip(RoundedCornerShape(24.dp))
                     .background(NexColors.Surface)
                     .border(1.5.dp, cardBorder, RoundedCornerShape(24.dp))
+                    // Long-press drag starts anywhere on the card —
+                    // header, action row, or padding — not just on
+                    // the name row. Taps still reach the selectable
+                    // header and the action buttons underneath.
+                    .pointerInput(config.id) {
+                        // ONE detector for tap + long-press drag.
+                        // Two parallel detectors (tap and
+                        // drag-after-long-press) compete for the
+                        // same up event: the long-press detector's
+                        // waitForUpOrCancellation consumes it, so
+                        // taps on card areas with no clickable
+                        // child (the empty action-row spacer,
+                        // padding) never fired — only header and
+                        // button taps worked, via their children.
+                        detectCardTapAndLongPressDrag(
+                            onTap = { offset ->
+                                if (draggingId == null && !settling &&
+                                    cardTapSelects(
+                                        offset + cardOrigin,
+                                        headerRect,
+                                        buttonRects.values,
+                                    )
+                                ) {
+                                    latestConfigs.firstOrNull { it.id == config.id }
+                                        ?.let { latestOnSelect(it) }
+                                }
+                            },
+                            onDragStart = {
+                                if (draggingId == null && !settling) {
+                                    val from = latestConfigs.indexOfFirst {
+                                        it.id == config.id
+                                    }
+                                    if (from >= 0) {
+                                        draggingId = config.id
+                                        dragStartIndex = from
+                                        dragTargetIndex = from
+                                        dragOffsetY = 0f
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.LongPress,
+                                        )
+                                    }
+                                }
+                            },
+                            onDrag = { dragAmountY ->
+                                if (draggingId == config.id && !settling) {
+                                    val heights = heightsSnapshot()
+                                    val gap = 12.dp.toPx()
+                                    val minOffset = slotDisplacement(
+                                        dragStartIndex, 0, heights, gap,
+                                    )
+                                    val maxOffset = slotDisplacement(
+                                        dragStartIndex, latestConfigs.lastIndex,
+                                        heights, gap,
+                                    )
+                                    dragOffsetY = (dragOffsetY + dragAmountY)
+                                        .coerceIn(minOffset, maxOffset)
+                                    val newTarget = dragTargetIndexFor(
+                                        dragStartIndex, dragOffsetY, heights, gap,
+                                    )
+                                    if (newTarget != dragTargetIndex) {
+                                        dragTargetIndex = newTarget
+                                        haptics.performHapticFeedback(
+                                            HapticFeedbackType.TextHandleMove,
+                                        )
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                if (draggingId == config.id) endDrag(commit = true)
+                            },
+                            onDragCancel = {
+                                if (draggingId == config.id) endDrag(commit = false)
+                            },
+                        )
+                    }
                     .padding(horizontal = 18.dp, vertical = 16.dp),
             ) {
                 // Selectable header only: selectable merges descendant
@@ -548,50 +695,22 @@ internal fun ConfigsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .pressFeedback(cardPress)
-                        .pointerInput(config.id) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    draggingId = config.id
-                                    dragOffsetY = 0f
-                                    settlingId = null
-                                    haptics.performHapticFeedback(
-                                        HapticFeedbackType.LongPress,
-                                    )
-                                },
-                                onDragEnd = { endDrag() },
-                                onDragCancel = { endDrag() },
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragOffsetY += dragAmount.y
-                                val from = configs.indexOfFirst { it.id == config.id }
-                                if (from >= 0) {
-                                    val gapPx = 12.dp.toPx()
-                                    if (dragOffsetY > 0 && from < configs.lastIndex) {
-                                        val nextH = (cardHeights[configs[from + 1].id] ?: 0) + gapPx
-                                        if (nextH > gapPx && dragOffsetY > nextH / 2) {
-                                            onReorder(from, from + 1)
-                                            dragOffsetY -= nextH
-                                        }
-                                    } else if (dragOffsetY < 0 && from > 0) {
-                                        val prevH = (cardHeights[configs[from - 1].id] ?: 0) + gapPx
-                                        if (prevH > gapPx && dragOffsetY < -prevH / 2) {
-                                            onReorder(from, from - 1)
-                                            dragOffsetY += prevH
-                                        }
-                                    }
-                                }
-                            }
+                        .onGloballyPositioned {
+                            val rect = Rect(
+                                it.positionInRoot(),
+                                Size(it.size.width.toFloat(), it.size.height.toFloat()),
+                            )
+                            if (headerRect != rect) headerRect = rect
                         }
+                        .clip(RoundedCornerShape(16.dp))
                         .selectable(
                             selected = isSelected,
                             interactionSource = cardPress,
-                            indication = androidx.compose.material3.ripple(
-                                color = NexColors.AccentSoft.copy(alpha = 0.35f),
-                            ),
+                            // No ripple/hover on the name row: the
+                            // whole card is one tap target.
+                            indication = null,
                             role = Role.RadioButton,
-                        ) { onSelect(config) },
+                        ) { if (draggingId == null) onSelect(config) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val (icon, color) = protocolIcon(config.protocol)
@@ -647,13 +766,27 @@ internal fun ConfigsScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Grouped actions share one uniform spacing; delete
+                // stays alone at the far end, apart from the group.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                ) {
                     if (Settings.getBool(context, "pingEnabled", true)) {
-                        ActionIcon(R.drawable.ic_tabler_gauge, tr("Ping")) { ping(config) }
+                        ActionIcon(R.drawable.ic_tabler_gauge, tr("Ping"), onBoundsChanged = { rect ->
+                            if (rect == null) buttonRects.remove(tr("Ping"))
+                            else if (buttonRects[tr("Ping")] != rect) buttonRects[tr("Ping")] = rect
+                        }) { ping(config) }
                     }
                     if (!config.locked) {
-                        ActionIcon(R.drawable.ic_tabler_pencil, tr("Edit")) { onEdit(config) }
-                        ActionIcon(R.drawable.ic_tabler_copy, tr("Duplicate")) {
+                        ActionIcon(R.drawable.ic_tabler_pencil, tr("Edit"), onBoundsChanged = { rect ->
+                            if (rect == null) buttonRects.remove(tr("Edit"))
+                            else if (buttonRects[tr("Edit")] != rect) buttonRects[tr("Edit")] = rect
+                        }) { onEdit(config) }
+                        ActionIcon(R.drawable.ic_tabler_copy, tr("Duplicate"), onBoundsChanged = { rect ->
+                            if (rect == null) buttonRects.remove(tr("Duplicate"))
+                            else if (buttonRects[tr("Duplicate")] != rect) buttonRects[tr("Duplicate")] = rect
+                        }) {
                             onDuplicate(config.copy(
                                 id = System.currentTimeMillis(),
                                 name = trf("%s copy", config.name),
@@ -663,7 +796,10 @@ internal fun ConfigsScreen(
                                 android.widget.Toast.LENGTH_SHORT,
                             ).show()
                         }
-                        ActionIcon(R.drawable.ic_tabler_share_2, tr("Copy link")) {
+                        ActionIcon(R.drawable.ic_tabler_share_2, tr("Copy link"), onBoundsChanged = { rect ->
+                            if (rect == null) buttonRects.remove(tr("Copy link"))
+                            else if (buttonRects[tr("Copy link")] != rect) buttonRects[tr("Copy link")] = rect
+                        }) {
                             copySensitiveLink(context, app.nextunnel.engine.NexFile.toLink(config, config.locked, config.expiresAt))
                             TunnelState.log("INFO", "Link copied: ${config.name}")
                             android.widget.Toast.makeText(
@@ -671,10 +807,16 @@ internal fun ConfigsScreen(
                                 android.widget.Toast.LENGTH_SHORT,
                             ).show()
                         }
-                        ActionIcon(R.drawable.ic_tabler_qrcode, tr("Show QR code")) { qrTarget = config }
+                        ActionIcon(R.drawable.ic_tabler_qrcode, tr("Show QR code"), onBoundsChanged = { rect ->
+                            if (rect == null) buttonRects.remove(tr("Show QR code"))
+                            else if (buttonRects[tr("Show QR code")] != rect) buttonRects[tr("Show QR code")] = rect
+                        }) { qrTarget = config }
                     }
                     Spacer(Modifier.weight(1f))
-                    ActionIcon(R.drawable.ic_tabler_trash, tr("Delete")) { deleteTarget = config }
+                    ActionIcon(R.drawable.ic_tabler_trash, tr("Delete"), onBoundsChanged = { rect ->
+                        if (rect == null) buttonRects.remove(tr("Delete"))
+                        else if (buttonRects[tr("Delete")] != rect) buttonRects[tr("Delete")] = rect
+                    }) { deleteTarget = config }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -684,6 +826,172 @@ internal fun ConfigsScreen(
         PrimaryButton(R.drawable.ic_tabler_plus, tr("Add manually"), Modifier.cardEntrance(configs.size.coerceAtLeast(1) + 1), onAdd)
         Spacer(Modifier.height(18.dp))
     }
+}
+
+/**
+ * Single gesture detector for a config card: a quick tap (up within
+ * the long-press timeout and touch slop) reports [onTap]; holding
+ * past the long-press timeout starts a drag ([onDragStart], then
+ * [onDrag] deltas, [onDragEnd]/[onDragCancel]). Moving beyond touch
+ * slop before the long press abandons the gesture so the page can
+ * scroll. One detector, because parallel tap and long-press
+ * detectors consume each other's up event and taps on areas without
+ * a clickable child are lost.
+ */
+private suspend fun PointerInputScope.detectCardTapAndLongPressDrag(
+    onTap: (Offset) -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) {
+    awaitPointerEventScope {
+        while (true) {
+            // Unconsumed not required: header/buttons consume their
+            // own down, and long-press drag must still start there;
+            // tap exclusion by measured bounds prevents doubles.
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val slop = viewConfiguration.touchSlop
+            val longPressMs = viewConfiguration.longPressTimeoutMillis
+            var dragging = false
+            var abandoned = false
+            var lastUptime = down.uptimeMillis
+            while (true) {
+                val event = if (dragging) {
+                    awaitPointerEvent()
+                } else {
+                    val remaining = longPressMs - (lastUptime - down.uptimeMillis)
+                    if (remaining <= 0) null
+                    else withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                }
+                if (event == null) {
+                    // Held still past the long-press timeout.
+                    dragging = true
+                    onDragStart()
+                    continue
+                }
+                val change = event.changes.firstOrNull { it.id == down.id }
+                    ?: break
+                lastUptime = change.uptimeMillis
+                if (change.changedToUp()) {
+                    if (dragging) {
+                        change.consume()
+                        onDragEnd()
+                    } else if (!abandoned &&
+                        (change.position - down.position).getDistance() <= slop
+                    ) {
+                        onTap(down.position)
+                    }
+                    break
+                }
+                if (!change.pressed) {
+                    if (dragging) onDragCancel()
+                    break
+                }
+                if (dragging) {
+                    val delta = change.positionChange()
+                    if (delta != Offset.Zero) {
+                        change.consume()
+                        onDrag(delta.y)
+                    }
+                } else if ((change.position - down.position).getDistance() > slop) {
+                    // Moved before long press: scrolling or a swipe,
+                    // not a tap and not a drag.
+                    abandoned = true
+                    break
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Drop target for a dragged card: the index whose slot the card's
+ * centre has entered. Crossing half of a neighbour's slot (its height
+ * plus the gap) moves the target past it; heights are the measured
+ * card heights in list order. Pure function, unit-tested.
+ */
+internal fun dragTargetIndexFor(
+    startIndex: Int,
+    offsetY: Float,
+    heights: List<Int>,
+    gapPx: Float,
+): Int {
+    if (startIndex !in heights.indices) return startIndex
+    var target = startIndex
+    var remaining = offsetY
+    // Direction-exclusive: after crossing slots downward the residual
+    // goes negative, and an unconditional upward pass would walk the
+    // target back (caught by DragReorderTest with unequal heights).
+    if (offsetY > 0f) {
+        while (target < heights.lastIndex) {
+            val slot = heights[target + 1] + gapPx
+            if (slot <= gapPx || remaining <= slot / 2f) break
+            remaining -= slot
+            target++
+        }
+    } else if (offsetY < 0f) {
+        while (target > 0) {
+            val slot = heights[target - 1] + gapPx
+            if (slot <= gapPx || remaining >= -slot / 2f) break
+            remaining += slot
+            target--
+        }
+    }
+    return target
+}
+
+/**
+ * Signed distance from the start slot's top to the target slot's top,
+ * given measured heights and the inter-card gap. This is where the
+ * dragged card lands on drop, and the clamp bound at both list ends.
+ */
+internal fun slotDisplacement(
+    startIndex: Int,
+    targetIndex: Int,
+    heights: List<Int>,
+    gapPx: Float,
+): Float {
+    if (startIndex !in heights.indices || targetIndex !in heights.indices) return 0f
+    var displacement = 0f
+    if (targetIndex > startIndex) {
+        for (i in startIndex + 1..targetIndex) displacement += heights[i] + gapPx
+    } else {
+        for (i in targetIndex until startIndex) displacement -= heights[i] + gapPx
+    }
+    return displacement
+}
+
+/**
+ * Visual shift for a non-dragged card while another card is dragged
+ * from [startIndex] toward [targetIndex]: cards between the two move
+ * one dragged slot ([slotPx]) toward the vacated position.
+ */
+internal fun neighbourShift(
+    index: Int,
+    startIndex: Int,
+    targetIndex: Int,
+    slotPx: Float,
+): Float = when {
+    startIndex < 0 || targetIndex < 0 -> 0f
+    startIndex < index && index <= targetIndex -> -slotPx
+    targetIndex <= index && index < startIndex -> slotPx
+    else -> 0f
+}
+
+/**
+ * Whether a tap on the card body selects the config: everywhere
+ * except the header row (its selectable handles the tap) and the
+ * action buttons (their own clicks). Bounds are root coordinates,
+ * measured from layout — never assumed from dp constants.
+ */
+internal fun cardTapSelects(
+    tapRoot: Offset,
+    headerRect: Rect?,
+    buttonRects: Collection<Rect>,
+): Boolean {
+    if (headerRect != null && headerRect.contains(tapRoot)) return false
+    return buttonRects.none { it.contains(tapRoot) }
 }
 
 /**
@@ -702,11 +1010,30 @@ internal fun copySensitiveLink(context: android.content.Context, link: String) {
 }
 
 @Composable
-internal fun ActionIcon(@DrawableRes icon: Int, label: String, onClick: () -> Unit) {
-    // 48dp touch target; the visible chip stays compact inside it.
+internal fun ActionIcon(
+    @DrawableRes icon: Int,
+    label: String,
+    onBoundsChanged: ((Rect?) -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    // Report measured bounds so whole-card tap can leave button
+    // taps to the button; clear them when the button leaves.
+    DisposableEffect(label) {
+        onDispose { onBoundsChanged?.invoke(null) }
+    }
+    // 40dp touch target around the 36dp chip, with no row spacing,
+    // so neighbouring buttons sit almost touching.
     Box(
         modifier = Modifier
-            .size(48.dp)
+            .size(40.dp)
+            .onGloballyPositioned {
+                onBoundsChanged?.invoke(
+                    Rect(
+                        it.positionInRoot(),
+                        Size(it.size.width.toFloat(), it.size.height.toFloat()),
+                    ),
+                )
+            }
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 role = Role.Button
